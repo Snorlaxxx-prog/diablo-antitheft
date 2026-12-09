@@ -252,5 +252,76 @@ def confirm_pairing():
         }), 500
 
 
+@app.route("/api/device/authenticate", methods=["POST"])
+def authenticate_device():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+
+    device_id = data.get("device_id")
+    device_token = data.get("device_token")
+
+    if not isinstance(device_id, str) or not isinstance(device_token, str):
+        return jsonify({
+            "status": "error",
+            "message": "Device credentials are required"
+        }), 400
+
+    try:
+        device_id = str(uuid.UUID(device_id))
+    except ValueError:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device credentials"
+        }), 401
+
+    if not 20 <= len(device_token) <= 256:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device credentials"
+        }), 401
+
+    token_hash = hashlib.sha256(device_token.encode()).hexdigest()
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    UPDATE devices
+                    SET last_seen = NOW()
+                    WHERE device_id = %s
+                      AND pairing_token_hash = %s
+                      AND is_active = TRUE
+                    RETURNING device_name
+                """, (device_id, token_hash))
+
+                device = cursor.fetchone()
+
+        if not device:
+            return jsonify({
+                "status": "error",
+                "message": "Device authentication failed"
+            }), 401
+
+        return jsonify({
+            "status": "success",
+            "message": "Device authenticated successfully",
+            "device_name": device[0]
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device authentication failed")
+        return jsonify({
+            "status": "error",
+            "message": "Authentication service unavailable"
+        }), 500
+
+
 if __name__ == "__main__":
     app.run(debug=True)
