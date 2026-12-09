@@ -436,5 +436,70 @@ def update_device_location():
         }), 500
 
 
+@app.route("/api/admin/devices", methods=["POST"])
+def get_admin_devices():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+    admin_key = data.get("admin_key")
+
+    if not verify_admin_key(admin_key):
+        return jsonify({
+            "status": "error",
+            "message": "Administrator authorization failed"
+        }), 401
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT
+                        device_id,
+                        device_name,
+                        last_latitude,
+                        last_longitude,
+                        location_accuracy,
+                        last_seen,
+                        paired_at,
+                        is_active
+                    FROM devices
+                    ORDER BY paired_at DESC
+                """)
+
+                rows = cursor.fetchall()
+
+        devices = []
+
+        for row in rows:
+            devices.append({
+                "device_id": str(row[0]),
+                "device_name": row[1],
+                "latitude": row[2],
+                "longitude": row[3],
+                "accuracy": row[4],
+                "last_seen": row[5].isoformat() if row[5] else None,
+                "paired_at": row[6].isoformat() if row[6] else None,
+                "is_active": row[7]
+            })
+
+        return jsonify({
+            "status": "success",
+            "devices": devices
+        }), 200
+
+    except Exception:
+        app.logger.exception("Admin device list request failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not retrieve device information"
+        }), 500
+
+
 if __name__ == "__main__":
     app.run(debug=True)

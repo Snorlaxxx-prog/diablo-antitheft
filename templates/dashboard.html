@@ -8,6 +8,10 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
     <style>
         * {
             margin: 0;
@@ -62,7 +66,8 @@
         }
 
         .card,
-        .pairing-panel {
+        .pairing-panel,
+        .location-panel {
             background: #211A29;
             border: 1px solid #392b40;
             border-radius: 12px;
@@ -70,7 +75,8 @@
         }
 
         .card h3,
-        .pairing-panel h3 {
+        .pairing-panel h3,
+        .location-panel h3 {
             color: #C9A66B;
             margin-bottom: 15px;
         }
@@ -78,13 +84,15 @@
         .status {
             color: #6EB58B;
             font-size: 14px;
+            line-height: 1.6;
         }
 
         .pairing-panel {
             margin-top: 30px;
         }
 
-        .pairing-panel p {
+        .pairing-panel p,
+        .location-panel p {
             color: #aaa;
             font-size: 14px;
             margin-bottom: 18px;
@@ -185,18 +193,91 @@
             margin-top: 15px;
         }
 
-        .map {
-            margin-top: 25px;
-            min-height: 250px;
-            background: #19141E;
-            border: 1px solid #392b40;
-            border-radius: 12px;
+        .location-panel {
+            margin-top: 30px;
+        }
+
+        .location-header {
             display: flex;
+            justify-content: space-between;
             align-items: center;
-            justify-content: center;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .location-header button {
+            width: auto;
+            min-width: 150px;
+            margin: 0;
+        }
+
+        .location-info {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 12px;
+            margin: 20px 0;
+        }
+
+        .location-data {
+            background: #100D13;
+            border: 1px solid #392b40;
+            padding: 15px;
+            border-radius: 8px;
+        }
+
+        .location-data small {
+            color: #999;
+            display: block;
+            margin-bottom: 8px;
+        }
+
+        .location-data strong {
+            color: #C9A66B;
+            font-size: 14px;
+            overflow-wrap: anywhere;
+        }
+
+        #deviceMap {
+            width: 100%;
+            height: 450px;
+            border: 1px solid #59445f;
+            border-radius: 10px;
+            margin-top: 20px;
+            background: #19141E;
+            z-index: 1;
+        }
+
+        .map-message {
             color: #aaa;
-            text-align: center;
-            padding: 20px;
+            font-size: 13px;
+            margin-top: 15px;
+        }
+
+        .device-list {
+            margin-top: 20px;
+            display: grid;
+            gap: 12px;
+        }
+
+        .device-item {
+            background: #100D13;
+            border: 1px solid #392b40;
+            border-radius: 8px;
+            padding: 15px;
+        }
+
+        .device-item h4 {
+            color: #C9A66B;
+            margin-bottom: 8px;
+        }
+
+        .device-item p {
+            margin-bottom: 5px;
+            font-size: 13px;
+        }
+
+        .device-item button {
+            margin-top: 10px;
         }
 
         footer {
@@ -214,6 +295,14 @@
             #qrCode {
                 min-width: 250px;
                 min-height: 250px;
+            }
+
+            #deviceMap {
+                height: 350px;
+            }
+
+            .location-header button {
+                width: 100%;
             }
         }
     </style>
@@ -286,26 +375,74 @@
 
             <div class="card">
                 <h3>Device Location</h3>
-                <p>Waiting for connection</p>
+                <p class="status" id="locationStatus">Waiting for location</p>
             </div>
 
             <div class="card">
                 <h3>Remote Ring</h3>
-                <p>Not available yet</p>
+                <p class="status">Not available yet</p>
             </div>
 
             <div class="card">
                 <h3>Live Audio</h3>
-                <p>Inactive</p>
+                <p class="status">Inactive</p>
             </div>
 
         </section>
 
-        <section class="map">
-            <div>
-                <h3>DEVICE LOCATION MAP</h3>
-                <p>Map integration coming soon.</p>
+        <section class="location-panel">
+
+            <div class="location-header">
+                <div>
+                    <h3>DEVICE LOCATION MAP</h3>
+                    <p>
+                        View the latest location reported by your authorized
+                        DIABLO device.
+                    </p>
+                </div>
+
+                <button type="button" id="refreshLocationButton">
+                    REFRESH LOCATION
+                </button>
             </div>
+
+            <div class="location-info">
+
+                <div class="location-data">
+                    <small>DEVICE NAME</small>
+                    <strong id="mapDeviceName">No device selected</strong>
+                </div>
+
+                <div class="location-data">
+                    <small>LATITUDE</small>
+                    <strong id="mapLatitude">--</strong>
+                </div>
+
+                <div class="location-data">
+                    <small>LONGITUDE</small>
+                    <strong id="mapLongitude">--</strong>
+                </div>
+
+                <div class="location-data">
+                    <small>GPS ACCURACY</small>
+                    <strong id="mapAccuracy">--</strong>
+                </div>
+
+                <div class="location-data">
+                    <small>LAST LOCATION UPDATE</small>
+                    <strong id="mapLastUpdate">--</strong>
+                </div>
+
+            </div>
+
+            <div id="deviceMap"></div>
+
+            <p class="map-message" id="mapMessage">
+                Enter your administrator key to load device locations.
+            </p>
+
+            <div class="device-list" id="deviceList"></div>
+
         </section>
 
     </main>
@@ -323,6 +460,14 @@
         const qrPanel = document.getElementById("qrPanel");
         const qrCode = document.getElementById("qrCode");
         const qrDeviceName = document.getElementById("qrDeviceName");
+
+        const adminKeyInput = document.getElementById("adminKey");
+
+        let map = null;
+        let deviceMarkers = {};
+        let selectedDeviceId = null;
+        let refreshTimer = null;
+        let isLoadingDevices = false;
 
         function hideQrCode() {
             qrPanel.style.display = "none";
@@ -343,7 +488,7 @@
             const code = document.getElementById("pairingCode")
                 .value.trim().toUpperCase();
 
-            const adminKey = document.getElementById("adminKey").value;
+            const adminKey = adminKeyInput.value;
 
             if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
                 pairingMessage.style.color = "#A51E35";
@@ -424,7 +569,10 @@
                     result.device_name + " - PAIRED";
 
                 document.getElementById("pairingCode").value = "";
-                document.getElementById("adminKey").value = "";
+
+                adminKeyInput.value = adminKey;
+
+                loadDevices();
 
             } catch (error) {
 
@@ -435,6 +583,321 @@
 
                 pairButton.disabled = false;
                 pairButton.textContent = "PAIR DEVICE";
+
+            }
+
+        });
+
+        function initializeMap() {
+
+            if (map) return;
+
+            map = L.map("deviceMap").setView([12.8797, 121.7740], 6);
+
+            L.tileLayer(
+                "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+                {
+                    maxZoom: 19,
+                    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+                }
+            ).addTo(map);
+        }
+
+        function formatDate(dateValue) {
+
+            if (!dateValue) return "Not available";
+
+            const date = new Date(dateValue);
+
+            if (Number.isNaN(date.getTime())) {
+                return "Not available";
+            }
+
+            return date.toLocaleString();
+        }
+
+        function selectDevice(device) {
+
+            if (
+                device.latitude === null ||
+                device.longitude === null
+            ) {
+                document.getElementById("mapMessage").textContent =
+                    "This device has not uploaded a location yet.";
+
+                return;
+            }
+
+            selectedDeviceId = device.device_id;
+
+            document.getElementById("mapDeviceName").textContent =
+                device.device_name;
+
+            document.getElementById("mapLatitude").textContent =
+                Number(device.latitude).toFixed(6);
+
+            document.getElementById("mapLongitude").textContent =
+                Number(device.longitude).toFixed(6);
+
+            document.getElementById("mapAccuracy").textContent =
+                device.accuracy !== null
+                    ? Number(device.accuracy).toFixed(1) + " meters"
+                    : "Unknown";
+
+            document.getElementById("mapLastUpdate").textContent =
+                formatDate(device.last_seen);
+
+            document.getElementById("locationStatus").textContent =
+                "Location received";
+
+            initializeMap();
+
+            const latitude = Number(device.latitude);
+            const longitude = Number(device.longitude);
+
+            const position = [latitude, longitude];
+
+            if (deviceMarkers[device.device_id]) {
+
+                deviceMarkers[device.device_id].setLatLng(position);
+
+            } else {
+
+                deviceMarkers[device.device_id] =
+                    L.marker(position).addTo(map);
+
+            }
+
+            deviceMarkers[device.device_id].bindPopup(
+                "<b>" + escapeHtml(device.device_name) + "</b><br>" +
+                "Latitude: " + latitude.toFixed(6) + "<br>" +
+                "Longitude: " + longitude.toFixed(6)
+            );
+
+            map.setView(position, 16);
+
+            deviceMarkers[device.device_id].openPopup();
+
+            document.getElementById("mapMessage").textContent =
+                "Showing the latest location reported by " +
+                device.device_name + ".";
+
+        }
+
+        function escapeHtml(value) {
+
+            return String(value).replace(/[&<>"']/g, function (character) {
+                return {
+                    "&": "&amp;",
+                    "<": "&lt;",
+                    ">": "&gt;",
+                    '"': "&quot;",
+                    "'": "&#039;"
+                }[character];
+            });
+
+        }
+
+        async function loadDevices() {
+
+            if (isLoadingDevices) return;
+
+            const adminKey = adminKeyInput.value;
+
+            if (!adminKey) {
+                document.getElementById("mapMessage").textContent =
+                    "Enter your administrator key in the pairing section first.";
+                return;
+            }
+
+            isLoadingDevices = true;
+
+            const refreshButton =
+                document.getElementById("refreshLocationButton");
+
+            refreshButton.disabled = true;
+            refreshButton.textContent = "LOADING...";
+
+            document.getElementById("mapMessage").textContent =
+                "Retrieving device information...";
+
+            try {
+
+                const response = await fetch("/api/admin/devices", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        admin_key: adminKey
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(
+                        result.message || "Could not retrieve devices."
+                    );
+                }
+
+                const devices = result.devices || [];
+
+                const deviceList =
+                    document.getElementById("deviceList");
+
+                deviceList.replaceChildren();
+
+                if (devices.length === 0) {
+
+                    document.getElementById("mapMessage").textContent =
+                        "No paired devices found.";
+
+                    document.getElementById("deviceStatus").textContent =
+                        "No paired devices";
+
+                    return;
+                }
+
+                document.getElementById("deviceStatus").textContent =
+                    devices.length + " paired device(s)";
+
+                devices.forEach(function (device) {
+
+                    const item = document.createElement("div");
+                    item.className = "device-item";
+
+                    const title = document.createElement("h4");
+                    title.textContent = device.device_name;
+
+                    const status = document.createElement("p");
+                    status.textContent = device.is_active
+                        ? "Status: Active"
+                        : "Status: Inactive";
+
+                    const lastSeen = document.createElement("p");
+                    lastSeen.textContent =
+                        "Last server contact: " + formatDate(device.last_seen);
+
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    button.textContent = "VIEW DEVICE LOCATION";
+
+                    const hasLocation =
+                        device.latitude !== null &&
+                        device.longitude !== null;
+
+                    if (!hasLocation) {
+                        button.textContent = "NO LOCATION YET";
+                        button.disabled = true;
+                    }
+
+                    button.addEventListener("click", function () {
+                        selectDevice(device);
+                    });
+
+                    item.appendChild(title);
+                    item.appendChild(status);
+                    item.appendChild(lastSeen);
+                    item.appendChild(button);
+
+                    deviceList.appendChild(item);
+
+                    if (hasLocation) {
+
+                        const position = [
+                            Number(device.latitude),
+                            Number(device.longitude)
+                        ];
+
+                        if (deviceMarkers[device.device_id]) {
+
+                            deviceMarkers[device.device_id]
+                                .setLatLng(position);
+
+                        } else {
+
+                            initializeMap();
+
+                            deviceMarkers[device.device_id] =
+                                L.marker(position).addTo(map);
+
+                        }
+
+                        deviceMarkers[device.device_id].bindPopup(
+                            "<b>" + escapeHtml(device.device_name) + "</b>"
+                        );
+
+                    }
+
+                });
+
+                const selectedDevice = devices.find(function (device) {
+                    return device.device_id === selectedDeviceId;
+                });
+
+                if (selectedDevice) {
+
+                    selectDevice(selectedDevice);
+
+                } else {
+
+                    const firstDeviceWithLocation = devices.find(function (device) {
+                        return device.latitude !== null &&
+                            device.longitude !== null;
+                    });
+
+                    if (firstDeviceWithLocation) {
+
+                        selectDevice(firstDeviceWithLocation);
+
+                    } else {
+
+                        document.getElementById("mapMessage").textContent =
+                            "Devices found, but none has uploaded a location yet.";
+
+                    }
+
+                }
+
+            } catch (error) {
+
+                document.getElementById("mapMessage").textContent =
+                    error.message;
+
+            } finally {
+
+                isLoadingDevices = false;
+                refreshButton.disabled = false;
+                refreshButton.textContent = "REFRESH LOCATION";
+
+            }
+
+        }
+
+        document.getElementById("refreshLocationButton")
+            .addEventListener("click", loadDevices);
+
+        adminKeyInput.addEventListener("input", function () {
+
+            if (refreshTimer) {
+                clearInterval(refreshTimer);
+                refreshTimer = null;
+            }
+
+        });
+
+        adminKeyInput.addEventListener("change", function () {
+
+            if (adminKeyInput.value.trim()) {
+
+                loadDevices();
+
+                if (refreshTimer) {
+                    clearInterval(refreshTimer);
+                }
+
+                refreshTimer = setInterval(loadDevices, 30000);
 
             }
 
