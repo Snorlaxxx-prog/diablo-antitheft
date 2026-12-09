@@ -13,6 +13,12 @@ app = Flask(__name__)
 
 SERVER_URL = "https://diablo-antitheft.onrender.com"
 
+ALLOWED_COMMANDS = {
+    "ring",
+    "refresh_location",
+    "lock_screen"
+}
+
 
 def get_database_url():
     return os.environ.get("DATABASE_URL")
@@ -54,6 +60,49 @@ def validate_device_credentials(data):
     token_hash = hashlib.sha256(device_token.encode()).hexdigest()
 
     return device_id, token_hash
+
+
+def ensure_remote_schema(cursor):
+    cursor.execute("""
+        ALTER TABLE devices
+        ADD COLUMN IF NOT EXISTS battery_level INTEGER
+    """)
+
+    cursor.execute("""
+        ALTER TABLE devices
+        ADD COLUMN IF NOT EXISTS internet_connected BOOLEAN
+    """)
+
+    cursor.execute("""
+        ALTER TABLE devices
+        ADD COLUMN IF NOT EXISTS tracking_active BOOLEAN
+    """)
+
+    cursor.execute("""
+        ALTER TABLE devices
+        ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS diablo_remote_commands (
+            command_id UUID PRIMARY KEY,
+            device_id UUID NOT NULL REFERENCES devices(device_id)
+                ON DELETE CASCADE,
+            command_type VARCHAR(40) NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pending',
+            result_message VARCHAR(500),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            delivered_at TIMESTAMPTZ,
+            acknowledged_at TIMESTAMPTZ,
+            expires_at TIMESTAMPTZ NOT NULL
+        )
+    """)
+
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS
+        idx_diablo_remote_commands_device_status
+        ON diablo_remote_commands(device_id, status, created_at)
+    """)
 
 
 @app.route("/")
@@ -436,6 +485,388 @@ def update_device_location():
         }), 500
 
 
+@app.route("/api/device/status", methods=["POST"])
+def update_device_status():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
+
+    if not credentials:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device credentials"
+        }), 401
+
+    battery_level = data.get("battery_level")
+    internet_connected = data.get("internet_connected")
+    tracking_active = data.get("tracking_active")
+
+    if (
+        isinstance(battery_level, bool)
+        or not isinstance(battery_level, int)
+        or not 0 <= battery_level <= 100
+    ):
+        return jsonify({
+            "status": "error",
+            "message": "Battery level must be between 0 and 100"
+        }), 400
+
+    if not isinstance(internet_connected, bool):
+        return jsonify({
+            "status": "error",
+            "message": "Internet status must be true or false"
+        }), 400
+
+    if not isinstance(tracking_active, bool):
+        return jsonify({
+            "status": "error",
+            "message": "Tracking status must be true or false"
+        }), 400
+
+    device_id, token_hash = credentials
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                cursor.execute("""
+                    UPDATE devices
+                    SET battery_level = %s,
+                        internet_connected = %s,
+                        tracking_active = %s,
+                        status_updated_at = NOW(),
+                        last_seen = NOW()
+                    WHERE device_id = %s
+                      AND pairing_token_hash = %s
+                      AND is_active = TRUE
+                    RETURNING device_name
+                """, (
+                    battery_level,
+                    internet_connected,
+                    tracking_active,
+                    device_id,
+                    token_hash
+                ))
+
+                device = cursor.fetchone()
+
+        if not device:
+            return jsonify({
+                "status": "error",
+                "message": "Device authentication failed"
+            }), 401
+
+        return jsonify({
+            "status": "success",
+            "message": "Device status updated"
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device status update failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not update device status"
+        }), 500
+
+
+@app.route("/api/admin/commands", methods=["POST"])
+def create_remote_command():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+
+    if not verify_admin_key(data.get("admin_key")):
+        return jsonify({
+            "status": "error",
+            "message": "Administrator authorization failed"
+        }), 401
+
+    device_id = data.get("device_id")
+    command_type = data.get("command")
+
+    if not isinstance(device_id, str):
+        return jsonify({
+            "status": "error",
+            "message": "Device ID is required"
+        }), 400
+
+    try:
+        device_id = str(uuid.UUID(device_id))
+    except ValueError:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device ID"
+        }), 400
+
+    if command_type not in ALLOWED_COMMANDS:
+        return jsonify({
+            "status": "error",
+            "message": "Unsupported command"
+        }), 400
+
+    command_id = str(uuid.uuid4())
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                cursor.execute("""
+                    SELECT device_name
+                    FROM devices
+                    WHERE device_id = %s
+                      AND is_active = TRUE
+                """, (device_id,))
+
+                device = cursor.fetchone()
+
+                if not device:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Device not found or inactive"
+                    }), 404
+
+                cursor.execute("""
+                    INSERT INTO diablo_remote_commands (
+                        command_id,
+                        device_id,
+                        command_type,
+                        expires_at
+                    )
+                    VALUES (
+                        %s,
+                        %s,
+                        %s,
+                        NOW() + INTERVAL '5 minutes'
+                    )
+                """, (command_id, device_id, command_type))
+
+        return jsonify({
+            "status": "success",
+            "message": "Remote command queued",
+            "command_id": command_id,
+            "command": command_type,
+            "device_name": device[0],
+            "expires_in_seconds": 300
+        }), 201
+
+    except Exception:
+        app.logger.exception("Remote command creation failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not create remote command"
+        }), 500
+
+
+@app.route("/api/device/commands", methods=["POST"])
+def get_device_commands():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
+
+    if not credentials:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device credentials"
+        }), 401
+
+    device_id, token_hash = credentials
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                cursor.execute("""
+                    SELECT device_name
+                    FROM devices
+                    WHERE device_id = %s
+                      AND pairing_token_hash = %s
+                      AND is_active = TRUE
+                """, (device_id, token_hash))
+
+                device = cursor.fetchone()
+
+                if not device:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Device authentication failed"
+                    }), 401
+
+                cursor.execute("""
+                    UPDATE diablo_remote_commands
+                    SET status = 'expired'
+                    WHERE device_id = %s
+                      AND status IN ('pending', 'delivered')
+                      AND expires_at <= NOW()
+                """, (device_id,))
+
+                cursor.execute("""
+                    SELECT command_id, command_type
+                    FROM diablo_remote_commands
+                    WHERE device_id = %s
+                      AND expires_at > NOW()
+                      AND (
+                          status = 'pending'
+                          OR (
+                              status = 'delivered'
+                              AND delivered_at < NOW() - INTERVAL '45 seconds'
+                          )
+                      )
+                    ORDER BY created_at ASC
+                    LIMIT 10
+                    FOR UPDATE SKIP LOCKED
+                """, (device_id,))
+
+                rows = cursor.fetchall()
+
+                commands = []
+
+                for row in rows:
+                    cursor.execute("""
+                        UPDATE diablo_remote_commands
+                        SET status = 'delivered',
+                            delivered_at = NOW()
+                        WHERE command_id = %s
+                    """, (row[0],))
+
+                    commands.append({
+                        "command_id": str(row[0]),
+                        "command": row[1]
+                    })
+
+        return jsonify({
+            "status": "success",
+            "commands": commands
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device command retrieval failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not retrieve device commands"
+        }), 500
+
+
+@app.route("/api/device/commands/ack", methods=["POST"])
+def acknowledge_device_command():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
+
+    if not credentials:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device credentials"
+        }), 401
+
+    device_id, token_hash = credentials
+
+    command_id = data.get("command_id")
+    result = data.get("result")
+    message = data.get("message", "")
+
+    try:
+        command_id = str(uuid.UUID(command_id))
+    except (ValueError, TypeError):
+        return jsonify({
+            "status": "error",
+            "message": "Invalid command ID"
+        }), 400
+
+    if result not in ("success", "failed"):
+        return jsonify({
+            "status": "error",
+            "message": "Result must be success or failed"
+        }), 400
+
+    if not isinstance(message, str):
+        return jsonify({
+            "status": "error",
+            "message": "Invalid result message"
+        }), 400
+
+    message = message[:500]
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                cursor.execute("""
+                    UPDATE diablo_remote_commands
+                    SET status = %s,
+                        result_message = %s,
+                        acknowledged_at = NOW()
+                    WHERE command_id = %s
+                      AND device_id = %s
+                      AND status = 'delivered'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM devices
+                          WHERE devices.device_id = %s
+                            AND devices.pairing_token_hash = %s
+                            AND devices.is_active = TRUE
+                      )
+                    RETURNING command_id
+                """, (
+                    "acknowledged" if result == "success" else "failed",
+                    message,
+                    command_id,
+                    device_id,
+                    device_id,
+                    token_hash
+                ))
+
+                acknowledged = cursor.fetchone()
+
+        if not acknowledged:
+            return jsonify({
+                "status": "error",
+                "message": "Command not found, expired, or not authorized"
+            }), 404
+
+        return jsonify({
+            "status": "success",
+            "message": "Command result received"
+        }), 200
+
+    except Exception:
+        app.logger.exception("Command acknowledgement failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not acknowledge command"
+        }), 500
+
+
 @app.route("/api/admin/devices", methods=["POST"])
 def get_admin_devices():
     database_url = get_database_url()
@@ -458,6 +889,8 @@ def get_admin_devices():
     try:
         with psycopg.connect(database_url, connect_timeout=10) as connection:
             with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
                 cursor.execute("""
                     SELECT
                         device_id,
@@ -467,7 +900,11 @@ def get_admin_devices():
                         location_accuracy,
                         last_seen,
                         paired_at,
-                        is_active
+                        is_active,
+                        battery_level,
+                        internet_connected,
+                        tracking_active,
+                        status_updated_at
                     FROM devices
                     ORDER BY paired_at DESC
                 """)
@@ -485,7 +922,11 @@ def get_admin_devices():
                 "accuracy": row[4],
                 "last_seen": row[5].isoformat() if row[5] else None,
                 "paired_at": row[6].isoformat() if row[6] else None,
-                "is_active": row[7]
+                "is_active": row[7],
+                "battery_level": row[8],
+                "internet_connected": row[9],
+                "tracking_active": row[10],
+                "status_updated_at": row[11].isoformat() if row[11] else None
             })
 
         return jsonify({
@@ -502,4 +943,4 @@ def get_admin_devices():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=False)
