@@ -2,6 +2,8 @@
 import os
 import secrets
 import hashlib
+import hmac
+import uuid
 import psycopg
 
 from flask import Flask, jsonify, render_template, request
@@ -22,6 +24,15 @@ def generate_pairing_code():
 
 def hash_pairing_code(code):
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+def verify_admin_key(provided_key):
+    admin_key = os.environ.get("DIABLO_ADMIN_KEY")
+
+    if not admin_key or not isinstance(provided_key, str):
+        return False
+
+    return hmac.compare_digest(provided_key, admin_key)
 
 
 @app.route("/")
@@ -143,6 +154,101 @@ def request_pairing():
         return jsonify({
             "status": "error",
             "message": "Could not generate pairing code"
+        }), 500
+
+
+@app.route("/api/pairing/confirm", methods=["POST"])
+def confirm_pairing():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+
+    code = data.get("pairing_code")
+    admin_key = data.get("admin_key")
+
+    if not verify_admin_key(admin_key):
+        return jsonify({
+            "status": "error",
+            "message": "Administrator authorization failed"
+        }), 401
+
+    if not isinstance(code, str):
+        return jsonify({
+            "status": "error",
+            "message": "Pairing code is required"
+        }), 400
+
+    code = code.strip().upper()
+
+    if len(code) != 8:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid pairing code"
+        }), 400
+
+    code_hash = hash_pairing_code(code)
+
+    device_id = str(uuid.uuid4())
+    device_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(device_token.encode()).hexdigest()
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+
+                cursor.execute("""
+                    SELECT device_name
+                    FROM pending_pairings
+                    WHERE code_hash = %s
+                      AND used_at IS NULL
+                      AND expires_at > NOW()
+                    FOR UPDATE
+                """, (code_hash,))
+
+                pairing = cursor.fetchone()
+
+                if not pairing:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Invalid, expired, or already used pairing code"
+                    }), 400
+
+                device_name = pairing[0]
+
+                cursor.execute("""
+                    INSERT INTO devices (
+                        device_id,
+                        device_name,
+                        pairing_token_hash
+                    )
+                    VALUES (%s, %s, %s)
+                """, (device_id, device_name, token_hash))
+
+                cursor.execute("""
+                    UPDATE pending_pairings
+                    SET used_at = NOW()
+                    WHERE code_hash = %s
+                """, (code_hash,))
+
+        return jsonify({
+            "status": "success",
+            "message": "Device successfully paired",
+            "device_id": device_id,
+            "device_name": device_name,
+            "device_token": device_token
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device pairing failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not complete device pairing"
         }), 500
 
 
