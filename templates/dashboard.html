@@ -1184,6 +1184,17 @@
 
                 state.sessionId = result.session_id;
 
+                state.sessionId = result.session_id;
+
+                // Preserve ICE candidates received with the offer.
+                const initialIceCandidates = result.signals.filter(function (signal) {
+                    return signal.signal_type === "ice";
+                });
+
+                for (const signal of initialIceCandidates) {
+                    state.pendingIce.push(signal.payload);
+                }
+
                 stopMicDiscovery();
 
                 await establishMicConnection(
@@ -1192,14 +1203,14 @@
                 );
 
             } catch (error) {
+                console.error("MIC DISCOVERY ERROR:", error);
+
                 if (activeMic === state) {
                     setMicStatus(
-                        "● WAITING FOR PHONE MICROPHONE",
-                        "#C9A66B"
+                        "● DISCOVERY ERROR: " + error.message,
+                        "#E6A1A1"
                     );
                 }
-            } finally {
-                micDiscoveryInProgress = false;
             }
         }
 
