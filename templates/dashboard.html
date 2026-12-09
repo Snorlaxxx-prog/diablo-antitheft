@@ -417,8 +417,6 @@
             }
         }
 
-        /* RING MESSAGE MODAL */
-
         .ring-modal {
             width: 100%;
             max-width: 480px;
@@ -773,8 +771,9 @@
             <h3>LIVE MICROPHONE MONITOR</h3>
 
             <p>
-                Connect to the live microphone stream from your authorized
-                DIABLO phone after you manually start the microphone on that phone.
+                DIABLO automatically searches for an active microphone
+                session from your authorized phone after you enter
+                your administrator key.
             </p>
 
             <div class="mic-status-box">
@@ -788,7 +787,7 @@
                 </div>
 
                 <div id="micDeviceName">
-                    No device connected
+                    Waiting for an active device
                 </div>
 
             </div>
@@ -1023,6 +1022,7 @@
         const micDeviceName = document.getElementById("micDeviceName");
         const remoteAudio = document.getElementById("remoteAudio");
         const stopMicButton = document.getElementById("stopMicButton");
+
         const disconnectMicButton =
             document.getElementById("disconnectMicButton");
 
@@ -1045,6 +1045,8 @@
         let micDiscoveryTimer = null;
         let micPollInProgress = false;
         let micDiscoveryInProgress = false;
+        let autoMicDiscoveryTimer = null;
+        let autoMicDevices = [];
 
         function hideQrCode() {
             qrPanel.style.display = "none";
@@ -1184,12 +1186,11 @@
 
                 state.sessionId = result.session_id;
 
-                state.sessionId = result.session_id;
-
-                // Preserve ICE candidates received with the offer.
-                const initialIceCandidates = result.signals.filter(function (signal) {
-                    return signal.signal_type === "ice";
-                });
+                const initialIceCandidates = result.signals.filter(
+                    function (signal) {
+                        return signal.signal_type === "ice";
+                    }
+                );
 
                 for (const signal of initialIceCandidates) {
                     state.pendingIce.push(signal.payload);
@@ -1211,6 +1212,9 @@
                         "#E6A1A1"
                     );
                 }
+
+            } finally {
+                micDiscoveryInProgress = false;
             }
         }
 
@@ -1293,17 +1297,10 @@
                         setMicStatus("● MIC ONLINE — LIVE AUDIO", "#6EB58B");
                     } else if (connectionState === "connecting") {
                         setMicStatus("● CONNECTING...", "#C9A66B");
-                    } else if (
-                        connectionState === "failed" ||
-                        connectionState === "disconnected" ||
-                        connectionState === "closed"
-                    ) {
-                        if (connectionState !== "closed") {
-                            setMicStatus(
-                                "● CONNECTION LOST",
-                                "#E6A1A1"
-                            );
-                        }
+                    } else if (connectionState === "failed") {
+                        setMicStatus("● CONNECTION FAILED", "#E6A1A1");
+                    } else if (connectionState === "disconnected") {
+                        setMicStatus("● CONNECTION INTERRUPTED", "#E6A1A1");
                     }
                 };
 
@@ -1361,7 +1358,7 @@
 
             micPollingTimer = setInterval(function () {
                 pollMicMessages(state);
-            }, 500);
+            }, 250);
 
             pollMicMessages(state);
         }
@@ -1411,6 +1408,7 @@
 
             } catch (error) {
                 console.error("Microphone polling error:", error);
+
             } finally {
                 micPollInProgress = false;
             }
@@ -1435,15 +1433,11 @@
 
         async function startLiveMic(deviceId, deviceName) {
             if (!getAdminKey()) {
-                alert("Enter your administrator key first.");
+                setMicStatus("● ENTER ADMIN KEY FIRST", "#E6A1A1");
                 return;
             }
 
             if (activeMic) {
-                alert(
-                    "A microphone connection is already active. " +
-                    "Disconnect it before connecting another device."
-                );
                 return;
             }
 
@@ -1477,6 +1471,46 @@
             }, 1000);
         }
 
+        /* AUTOMATIC MICROPHONE DISCOVERY */
+
+        function startAutomaticMicDiscovery(devices) {
+            autoMicDevices = devices || [];
+
+            if (autoMicDiscoveryTimer) {
+                clearInterval(autoMicDiscoveryTimer);
+                autoMicDiscoveryTimer = null;
+            }
+
+            if (autoMicDevices.length === 0) {
+                return;
+            }
+
+            function scanForMic() {
+                if (activeMic) return;
+
+                const device = autoMicDevices[0];
+
+                if (!device || !device.device_id) return;
+
+                console.log(
+                    "DIABLO: Searching for an active microphone on:",
+                    device.device_name
+                );
+
+                startLiveMic(
+                    device.device_id,
+                    device.device_name
+                );
+            }
+
+            scanForMic();
+
+            autoMicDiscoveryTimer = setInterval(
+                scanForMic,
+                3000
+            );
+        }
+
         function finishMicConnection(
             message = "● MIC DISCONNECTED",
             color = "#E6A1A1"
@@ -1490,6 +1524,7 @@
                 state.peer.ontrack = null;
                 state.peer.onicecandidate = null;
                 state.peer.onconnectionstatechange = null;
+                state.peer.oniceconnectionstatechange = null;
 
                 state.peer.close();
             }
@@ -1498,7 +1533,7 @@
             remoteAudio.srcObject = null;
             remoteAudio.style.display = "none";
 
-            micDeviceName.textContent = "No device connected";
+            micDeviceName.textContent = "Waiting for an active device";
 
             setMicStatus(message, color);
             setMicButtons(false);
@@ -1966,7 +2001,7 @@
                     payload.message = customMessage;
                 }
 
-                const result = await apiPost(
+                await apiPost(
                     "/api/admin/commands",
                     payload
                 );
@@ -2012,7 +2047,7 @@
             }
 
             try {
-                const result = await apiPost(
+                await apiPost(
                     "/api/admin/devices/remove",
                     {
                         admin_key: adminKey,
@@ -2026,6 +2061,10 @@
                         "#E6A1A1"
                     );
                 }
+
+                autoMicDevices = autoMicDevices.filter(
+                    device => device.device_id !== deviceId
+                );
 
                 if (deviceMarkers[deviceId] && map) {
                     map.removeLayer(deviceMarkers[deviceId]);
@@ -2158,6 +2197,14 @@
             micButton.className = "green-button";
 
             micButton.addEventListener("click", function () {
+                if (activeMic) {
+                    alert(
+                        "A microphone session is already active. " +
+                        "Disconnect it before starting another."
+                    );
+                    return;
+                }
+
                 startLiveMic(
                     device.device_id,
                     device.device_name
@@ -2231,6 +2278,20 @@
                 deviceList.replaceChildren();
 
                 if (devices.length === 0) {
+                    autoMicDevices = [];
+
+                    if (autoMicDiscoveryTimer) {
+                        clearInterval(autoMicDiscoveryTimer);
+                        autoMicDiscoveryTimer = null;
+                    }
+
+                    if (activeMic) {
+                        finishMicConnection(
+                            "● NO ACTIVE DEVICES",
+                            "#E6A1A1"
+                        );
+                    }
+
                     Object.keys(deviceMarkers).forEach(function (id) {
                         if (map) {
                             map.removeLayer(deviceMarkers[id]);
@@ -2344,6 +2405,9 @@
                             "Devices found, but none has uploaded a location yet.";
                     }
                 }
+
+                // Start automatic microphone discovery after devices load.
+                startAutomaticMicDiscovery(devices);
 
             } catch (error) {
                 document.getElementById("mapMessage").textContent =
