@@ -6,6 +6,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIABLO | Anti-Theft System</title>
 
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
     <style>
         * {
             margin: 0;
@@ -139,6 +141,50 @@
             line-height: 1.5;
         }
 
+        .qr-panel {
+            display: none;
+            margin-top: 30px;
+            padding: 25px;
+            background: #211A29;
+            border: 1px solid #C9A66B;
+            border-radius: 12px;
+            text-align: center;
+        }
+
+        .qr-panel h3 {
+            color: #C9A66B;
+            margin-bottom: 12px;
+        }
+
+        .qr-panel p {
+            color: #aaa;
+            font-size: 13px;
+            line-height: 1.5;
+            margin-bottom: 15px;
+        }
+
+        #qrCode {
+            display: inline-flex;
+            justify-content: center;
+            align-items: center;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            min-width: 270px;
+            min-height: 270px;
+        }
+
+        #qrCode img,
+        #qrCode canvas {
+            max-width: 100%;
+            height: auto;
+        }
+
+        .qr-warning {
+            color: #E6A1A1 !important;
+            margin-top: 15px;
+        }
+
         .map {
             margin-top: 25px;
             min-height: 250px;
@@ -163,6 +209,11 @@
         @media (max-width: 600px) {
             header {
                 padding: 20px;
+            }
+
+            #qrCode {
+                min-width: 250px;
+                min-height: 250px;
             }
         }
     </style>
@@ -203,6 +254,26 @@
             </form>
 
             <div class="message" id="pairingMessage"></div>
+
+        </section>
+
+        <section class="qr-panel" id="qrPanel">
+
+            <h3>DIABLO DEVICE QR</h3>
+
+            <p id="qrDeviceName">Device paired successfully.</p>
+
+            <div id="qrCode"></div>
+
+            <p class="qr-warning">
+                SECURITY WARNING: This QR contains your device credentials.
+                Only scan it using your authorized DIABLO device.
+                Do not share or photograph it.
+            </p>
+
+            <button type="button" id="hideQrButton">
+                HIDE QR CODE
+            </button>
 
         </section>
 
@@ -249,9 +320,25 @@
         const pairingMessage = document.getElementById("pairingMessage");
         const pairButton = document.getElementById("pairButton");
 
+        const qrPanel = document.getElementById("qrPanel");
+        const qrCode = document.getElementById("qrCode");
+        const qrDeviceName = document.getElementById("qrDeviceName");
+
+        function hideQrCode() {
+            qrPanel.style.display = "none";
+            qrCode.replaceChildren();
+        }
+
+        document.getElementById("hideQrButton").addEventListener(
+            "click",
+            hideQrCode
+        );
+
         pairingForm.addEventListener("submit", async function (event) {
 
             event.preventDefault();
+
+            hideQrCode();
 
             const code = document.getElementById("pairingCode")
                 .value.trim().toUpperCase();
@@ -260,14 +347,17 @@
 
             if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
                 pairingMessage.style.color = "#A51E35";
-                pairingMessage.textContent = "Please enter a valid 8-character pairing code.";
+                pairingMessage.textContent =
+                    "Please enter a valid 8-character pairing code.";
                 return;
             }
 
             pairButton.disabled = true;
             pairButton.textContent = "VERIFYING...";
+
             pairingMessage.style.color = "#C9A66B";
-            pairingMessage.textContent = "Connecting to DIABLO server...";
+            pairingMessage.textContent =
+                "Connecting to DIABLO server...";
 
             try {
 
@@ -285,12 +375,50 @@
                 const result = await response.json();
 
                 if (!response.ok) {
-                    throw new Error(result.message || "Pairing failed.");
+                    throw new Error(
+                        result.message || "Pairing failed."
+                    );
                 }
+
+                if (!result.device_id || !result.device_token) {
+                    throw new Error(
+                        "The server did not return device credentials."
+                    );
+                }
+
+                const qrPayload = JSON.stringify({
+                    type: "diablo_device_pairing",
+                    version: 1,
+                    device_id: result.device_id,
+                    device_token: result.device_token,
+                    device_name: result.device_name
+                });
+
+                if (typeof QRCode === "undefined") {
+                    throw new Error(
+                        "QR generator failed to load. Check your internet connection."
+                    );
+                }
+
+                qrCode.replaceChildren();
+
+                new QRCode(qrCode, {
+                    text: qrPayload,
+                    width: 240,
+                    height: 240,
+                    colorDark: "#100D13",
+                    colorLight: "#FFFFFF",
+                    correctLevel: QRCode.CorrectLevel.M
+                });
+
+                qrDeviceName.textContent =
+                    result.device_name + " successfully paired.";
+
+                qrPanel.style.display = "block";
 
                 pairingMessage.style.color = "#6EB58B";
                 pairingMessage.textContent =
-                    "SUCCESS! " + result.device_name + " has been paired.";
+                    "SUCCESS! Device paired. Scan the QR using your DIABLO app.";
 
                 document.getElementById("deviceStatus").textContent =
                     result.device_name + " - PAIRED";
