@@ -110,7 +110,8 @@
             outline: none;
         }
 
-        input:focus {
+        input:focus,
+        textarea:focus {
             border-color: #C9A66B;
         }
 
@@ -306,15 +307,225 @@
             line-height: 1.5;
         }
 
-        .warning-text {
-            color: #E6A1A1 !important;
-        }
-
         footer {
             text-align: center;
             color: #777;
             padding: 35px;
             font-size: 12px;
+        }
+
+        /* RING MESSAGE MODAL */
+
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            background: rgba(0, 0, 0, 0.82);
+            backdrop-filter: blur(5px);
+            justify-content: center;
+            align-items: center;
+            padding: 18px;
+        }
+
+        .modal-overlay.active {
+            display: flex;
+        }
+
+        .ring-modal {
+            width: 100%;
+            max-width: 480px;
+            background: #19141E;
+            border: 1px solid #59445f;
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 15px 60px rgba(0, 0, 0, 0.6);
+            animation: modalAppear 0.2s ease-out;
+        }
+
+        @keyframes modalAppear {
+            from {
+                opacity: 0;
+                transform: translateY(15px) scale(0.98);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            gap: 10px;
+        }
+
+        .modal-header h2 {
+            color: #C9A66B;
+            letter-spacing: 3px;
+        }
+
+        .modal-tag {
+            color: #fff;
+            background: #A51E35;
+            padding: 6px 10px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: bold;
+        }
+
+        .modal-description {
+            color: #aaa;
+            font-size: 13px;
+            line-height: 1.5;
+            margin-bottom: 20px;
+        }
+
+        .modal-label {
+            display: block;
+            color: #C9A66B;
+            font-size: 12px;
+            font-weight: bold;
+            margin-bottom: 9px;
+            letter-spacing: 1px;
+        }
+
+        #ringMessageInput {
+            width: 100%;
+            min-height: 95px;
+            resize: vertical;
+            padding: 13px;
+            background: #100D13;
+            border: 1px solid #59445f;
+            border-radius: 8px;
+            color: white;
+            font-family: Arial, sans-serif;
+            font-size: 14px;
+            line-height: 1.5;
+            outline: none;
+        }
+
+        .character-counter {
+            text-align: right;
+            color: #999;
+            font-size: 11px;
+            margin-top: 7px;
+            margin-bottom: 20px;
+        }
+
+        .preview-label {
+            color: #C9A66B;
+            font-size: 12px;
+            font-weight: bold;
+            letter-spacing: 1px;
+            margin-bottom: 10px;
+        }
+
+        .phone-preview {
+            background: #29252E;
+            border: 1px solid #49404f;
+            border-radius: 11px;
+            padding: 15px;
+            margin-bottom: 20px;
+        }
+
+        .preview-top {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 13px;
+        }
+
+        .preview-icon {
+            width: 38px;
+            height: 38px;
+            background: #A51E35;
+            border-radius: 9px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-size: 19px;
+            font-weight: bold;
+        }
+
+        .preview-app {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .preview-app strong {
+            display: block;
+            font-size: 12px;
+            color: white;
+        }
+
+        .preview-app small {
+            display: block;
+            color: #aaa;
+            font-size: 10px;
+            margin-top: 4px;
+        }
+
+        .preview-now {
+            color: #aaa;
+            font-size: 10px;
+        }
+
+        .preview-message {
+            color: white;
+            font-size: 14px;
+            font-weight: bold;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+            margin-bottom: 8px;
+        }
+
+        .preview-description {
+            color: #ccc;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        .preview-stop {
+            margin-top: 13px;
+            display: inline-block;
+            background: #A51E35;
+            color: white;
+            padding: 7px 12px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: bold;
+            letter-spacing: 1px;
+        }
+
+        .modal-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
+        .modal-actions button {
+            margin: 0;
+        }
+
+        .modal-cancel {
+            background: #59445f;
+        }
+
+        .modal-cancel:hover {
+            background: #765a7d;
+        }
+
+        .modal-send {
+            background: #A51E35;
+        }
+
+        .modal-send:hover {
+            background: #c02a45;
         }
 
         @media (max-width: 600px) {
@@ -333,6 +544,10 @@
 
             .location-header button {
                 width: 100%;
+            }
+
+            .ring-modal {
+                padding: 20px;
             }
         }
     </style>
@@ -484,6 +699,74 @@
         DIABLO ANTI-THEFT SYSTEM © 2026
     </footer>
 
+    <!-- RING MESSAGE MODAL -->
+
+    <div class="modal-overlay" id="ringModalOverlay">
+        <div class="ring-modal" role="dialog" aria-modal="true" aria-labelledby="ringModalTitle">
+
+            <div class="modal-header">
+                <h2 id="ringModalTitle">DIABLO</h2>
+                <span class="modal-tag">REMOTE ALERT</span>
+            </div>
+
+            <p class="modal-description">
+                Compose the message that will appear in the notification
+                on your protected Android phone.
+            </p>
+
+            <label class="modal-label" for="ringMessageInput">
+                ALERT MESSAGE
+            </label>
+
+            <textarea id="ringMessageInput" maxlength="300"
+                placeholder="Enter your security alert message...">DIABLO SECURITY ALERT</textarea>
+
+            <div class="character-counter">
+                <span id="characterCount">21</span> / 300 characters
+            </div>
+
+            <p class="preview-label">LIVE PHONE NOTIFICATION PREVIEW</p>
+
+            <div class="phone-preview">
+
+                <div class="preview-top">
+                    <div class="preview-icon">D</div>
+
+                    <div class="preview-app">
+                        <strong>DIABLO ANTI-THEFT</strong>
+                        <small>Remote security alert</small>
+                    </div>
+
+                    <span class="preview-now">NOW</span>
+                </div>
+
+                <div class="preview-message" id="previewMessage">
+                    DIABLO SECURITY ALERT
+                </div>
+
+                <div class="preview-description">
+                    Your phone is receiving a remote ring command.
+                </div>
+
+                <span class="preview-stop">STOP RINGING</span>
+
+            </div>
+
+            <div class="modal-actions">
+
+                <button type="button" class="modal-cancel" id="cancelRingButton">
+                    CANCEL
+                </button>
+
+                <button type="button" class="modal-send" id="sendRingButton">
+                    SEND RING COMMAND
+                </button>
+
+            </div>
+
+        </div>
+    </div>
+
     <script>
 
         const pairingForm = document.getElementById("pairingForm");
@@ -494,11 +777,28 @@
         const qrDeviceName = document.getElementById("qrDeviceName");
         const adminKeyInput = document.getElementById("adminKey");
 
+        const ringModalOverlay =
+            document.getElementById("ringModalOverlay");
+
+        const ringMessageInput =
+            document.getElementById("ringMessageInput");
+
+        const previewMessage =
+            document.getElementById("previewMessage");
+
+        const characterCount =
+            document.getElementById("characterCount");
+
+        const sendRingButton =
+            document.getElementById("sendRingButton");
+
         let map = null;
         let deviceMarkers = {};
         let selectedDeviceId = null;
         let refreshTimer = null;
         let isLoadingDevices = false;
+        let pendingRingDeviceId = null;
+        let pendingRingMessageElement = null;
 
         function hideQrCode() {
             qrPanel.style.display = "none";
@@ -537,6 +837,102 @@
         function getAdminKey() {
             return adminKeyInput.value;
         }
+
+        /* RING MODAL FUNCTIONS */
+
+        function updateRingPreview() {
+            const message = ringMessageInput.value;
+
+            previewMessage.textContent =
+                message || "Your security alert message will appear here.";
+
+            characterCount.textContent = message.length;
+        }
+
+        function openRingModal(deviceId, messageElement) {
+            pendingRingDeviceId = deviceId;
+            pendingRingMessageElement = messageElement;
+
+            ringMessageInput.value = "DIABLO SECURITY ALERT";
+
+            updateRingPreview();
+
+            ringModalOverlay.classList.add("active");
+
+            setTimeout(function () {
+                ringMessageInput.focus();
+                ringMessageInput.select();
+            }, 100);
+        }
+
+        function closeRingModal() {
+            ringModalOverlay.classList.remove("active");
+
+            pendingRingDeviceId = null;
+            pendingRingMessageElement = null;
+
+            sendRingButton.disabled = false;
+            sendRingButton.textContent = "SEND RING COMMAND";
+        }
+
+        ringMessageInput.addEventListener(
+            "input",
+            updateRingPreview
+        );
+
+        document.getElementById("cancelRingButton")
+            .addEventListener("click", closeRingModal);
+
+        ringModalOverlay.addEventListener("click", function (event) {
+            if (event.target === ringModalOverlay) {
+                closeRingModal();
+            }
+        });
+
+        document.addEventListener("keydown", function (event) {
+            if (
+                event.key === "Escape" &&
+                ringModalOverlay.classList.contains("active")
+            ) {
+                closeRingModal();
+            }
+        });
+
+        sendRingButton.addEventListener("click", async function () {
+            if (!pendingRingDeviceId || !pendingRingMessageElement) {
+                return;
+            }
+
+            const customMessage = ringMessageInput.value.trim();
+
+            if (!customMessage) {
+                alert("Please enter a Ring notification message.");
+                ringMessageInput.focus();
+                return;
+            }
+
+            if (customMessage.length > 300) {
+                alert("Message cannot exceed 300 characters.");
+                return;
+            }
+
+            const deviceId = pendingRingDeviceId;
+            const messageElement = pendingRingMessageElement;
+
+            sendRingButton.disabled = true;
+            sendRingButton.textContent = "SENDING...";
+
+            await sendRemoteCommand(
+                deviceId,
+                "ring",
+                messageElement,
+                customMessage
+            );
+
+            closeRingModal();
+        });
+
+        /* PAIRING */
 
         pairingForm.addEventListener("submit", async function (event) {
             event.preventDefault();
@@ -633,6 +1029,8 @@
                 pairButton.textContent = "PAIR DEVICE";
             }
         });
+
+        /* MAP */
 
         function initializeMap() {
             if (map) return;
@@ -740,42 +1138,21 @@
                 device.device_name + ".";
         }
 
+        /* REMOTE COMMANDS */
+
         async function sendRemoteCommand(
             deviceId,
             command,
-            messageElement
+            messageElement,
+            customMessage = ""
         ) {
             const adminKey = getAdminKey();
 
             if (!adminKey) {
                 messageElement.textContent =
                     "Enter your administrator key first.";
+                messageElement.style.color = "#E6A1A1";
                 return;
-            }
-
-            let customMessage = "";
-
-            if (command === "ring") {
-                customMessage = window.prompt(
-                    "Enter the message to display on your phone:",
-                    "DIABLO SECURITY ALERT"
-                );
-
-                if (customMessage === null) {
-                    return;
-                }
-
-                customMessage = customMessage.trim();
-
-                if (!customMessage) {
-                    alert("Please enter a Ring notification message.");
-                    return;
-                }
-
-                if (customMessage.length > 300) {
-                    alert("Your message cannot exceed 300 characters.");
-                    return;
-                }
             }
 
             if (command === "lock_screen") {
@@ -842,6 +1219,8 @@
             }
         }
 
+        /* DEVICE CARDS */
+
         function createDeviceItem(device) {
             const item = document.createElement("div");
             item.className = "device-item";
@@ -893,8 +1272,7 @@
 
             const commandMessage = document.createElement("div");
             commandMessage.className = "command-message";
-            commandMessage.textContent =
-                "Remote commands are ready.";
+            commandMessage.textContent = "Remote commands are ready.";
 
             const viewButton = document.createElement("button");
             viewButton.type = "button";
@@ -919,11 +1297,7 @@
             ringButton.textContent = "RING DEVICE";
 
             ringButton.addEventListener("click", function () {
-                sendRemoteCommand(
-                    device.device_id,
-                    "ring",
-                    commandMessage
-                );
+                openRingModal(device.device_id, commandMessage);
             });
 
             const locationButton = document.createElement("button");
@@ -969,6 +1343,8 @@
 
             return item;
         }
+
+        /* LOAD DEVICES */
 
         async function loadDevices() {
             if (isLoadingDevices) return;
