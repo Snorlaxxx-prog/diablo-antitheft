@@ -4,6 +4,7 @@ import secrets
 import hashlib
 import hmac
 import uuid
+import math
 import psycopg
 
 from flask import Flask, jsonify, render_template, request
@@ -33,6 +34,26 @@ def verify_admin_key(provided_key):
         return False
 
     return hmac.compare_digest(provided_key, admin_key)
+
+
+def validate_device_credentials(data):
+    device_id = data.get("device_id")
+    device_token = data.get("device_token")
+
+    if not isinstance(device_id, str) or not isinstance(device_token, str):
+        return None
+
+    try:
+        device_id = str(uuid.UUID(device_id))
+    except ValueError:
+        return None
+
+    if not 20 <= len(device_token) <= 256:
+        return None
+
+    token_hash = hashlib.sha256(device_token.encode()).hexdigest()
+
+    return device_id, token_hash
 
 
 @app.route("/")
@@ -263,31 +284,15 @@ def authenticate_device():
         }), 500
 
     data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
 
-    device_id = data.get("device_id")
-    device_token = data.get("device_token")
-
-    if not isinstance(device_id, str) or not isinstance(device_token, str):
-        return jsonify({
-            "status": "error",
-            "message": "Device credentials are required"
-        }), 400
-
-    try:
-        device_id = str(uuid.UUID(device_id))
-    except ValueError:
+    if not credentials:
         return jsonify({
             "status": "error",
             "message": "Invalid device credentials"
         }), 401
 
-    if not 20 <= len(device_token) <= 256:
-        return jsonify({
-            "status": "error",
-            "message": "Invalid device credentials"
-        }), 401
-
-    token_hash = hashlib.sha256(device_token.encode()).hexdigest()
+    device_id, token_hash = credentials
 
     try:
         with psycopg.connect(database_url, connect_timeout=10) as connection:
@@ -320,6 +325,114 @@ def authenticate_device():
         return jsonify({
             "status": "error",
             "message": "Authentication service unavailable"
+        }), 500
+
+
+@app.route("/api/device/location", methods=["POST"])
+def update_device_location():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
+
+    if not credentials:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device credentials"
+        }), 401
+
+    latitude = data.get("latitude")
+    longitude = data.get("longitude")
+    accuracy = data.get("accuracy")
+
+    values = (latitude, longitude, accuracy)
+
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        for value in values
+    ):
+        return jsonify({
+            "status": "error",
+            "message": "Valid GPS coordinates and accuracy are required"
+        }), 400
+
+    if not all(math.isfinite(value) for value in values):
+        return jsonify({
+            "status": "error",
+            "message": "GPS values must be finite numbers"
+        }), 400
+
+    if not -90 <= latitude <= 90:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid latitude"
+        }), 400
+
+    if not -180 <= longitude <= 180:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid longitude"
+        }), 400
+
+    if not 0 <= accuracy <= 100000:
+        return jsonify({
+            "status": "error",
+            "message": "Invalid location accuracy"
+        }), 400
+
+    device_id, token_hash = credentials
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    UPDATE devices
+                    SET last_latitude = %s,
+                        last_longitude = %s,
+                        location_accuracy = %s,
+                        last_seen = NOW()
+                    WHERE device_id = %s
+                      AND pairing_token_hash = %s
+                      AND is_active = TRUE
+                    RETURNING device_name
+                """, (
+                    latitude,
+                    longitude,
+                    accuracy,
+                    device_id,
+                    token_hash
+                ))
+
+                device = cursor.fetchone()
+
+        if not device:
+            return jsonify({
+                "status": "error",
+                "message": "Device authentication failed"
+            }), 401
+
+        return jsonify({
+            "status": "success",
+            "message": "Device location updated",
+            "device_name": device[0],
+            "location": {
+                "latitude": latitude,
+                "longitude": longitude,
+                "accuracy": accuracy
+            }
+        }), 200
+
+    except Exception:
+        app.logger.exception("Location update failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not update device location"
         }), 500
 
 
