@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import uuid
 import math
+import json
 import psycopg
 
 from flask import Flask, jsonify, render_template, request
@@ -22,46 +23,21 @@ ALLOWED_COMMANDS = {
 MAX_RING_MESSAGE_LENGTH = 300
 
 
+# =====================================================
+# DATABASE
+# =====================================================
+
 def get_database_url():
     return os.environ.get("DATABASE_URL")
 
 
-def generate_pairing_code():
-    characters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(characters) for _ in range(8))
+def get_db():
+    database_url = get_database_url()
 
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is not configured")
 
-def hash_pairing_code(code):
-    return hashlib.sha256(code.encode()).hexdigest()
-
-
-def verify_admin_key(provided_key):
-    admin_key = os.environ.get("DIABLO_ADMIN_KEY")
-
-    if not admin_key or not isinstance(provided_key, str):
-        return False
-
-    return hmac.compare_digest(provided_key, admin_key)
-
-
-def validate_device_credentials(data):
-    device_id = data.get("device_id")
-    device_token = data.get("device_token")
-
-    if not isinstance(device_id, str) or not isinstance(device_token, str):
-        return None
-
-    try:
-        device_id = str(uuid.UUID(device_id))
-    except ValueError:
-        return None
-
-    if not 20 <= len(device_token) <= 256:
-        return None
-
-    token_hash = hashlib.sha256(device_token.encode()).hexdigest()
-
-    return device_id, token_hash
+    return psycopg.connect(database_url, connect_timeout=10)
 
 
 def ensure_remote_schema(cursor):
@@ -101,7 +77,6 @@ def ensure_remote_schema(cursor):
         )
     """)
 
-    # Adds the message column to existing installations.
     cursor.execute("""
         ALTER TABLE diablo_remote_commands
         ADD COLUMN IF NOT EXISTS command_message
@@ -114,6 +89,218 @@ def ensure_remote_schema(cursor):
         ON diablo_remote_commands(device_id, status, created_at)
     """)
 
+    # WebRTC signaling table. This stores signaling data only,
+    # never microphone audio.
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS webrtc_signals (
+            signal_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            device_id UUID NOT NULL REFERENCES devices(device_id)
+                ON DELETE CASCADE,
+            session_id UUID NOT NULL,
+            sender VARCHAR(20) NOT NULL,
+            recipient VARCHAR(20) NOT NULL,
+            signal_type VARCHAR(20) NOT NULL,
+            payload TEXT NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            consumed BOOLEAN DEFAULT FALSE
+        )
+    """)
+
+    cursor.execute("""
+        ALTER TABLE webrtc_signals
+        ADD COLUMN IF NOT EXISTS session_id UUID
+    """)
+
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_webrtc_signals_pending
+        ON webrtc_signals(
+            device_id,
+            session_id,
+            recipient,
+            consumed,
+            created_at
+        )
+    """)
+
+    cursor.execute("""
+        DELETE FROM webrtc_signals
+        WHERE created_at < NOW() - INTERVAL '1 hour'
+    """)
+
+
+# =====================================================
+# SECURITY AND VALIDATION
+# =====================================================
+
+def generate_pairing_code():
+    characters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(characters) for _ in range(8))
+
+
+def hash_pairing_code(code):
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def verify_admin_key(provided_key):
+    admin_key = os.environ.get("DIABLO_ADMIN_KEY")
+
+    if not admin_key or not isinstance(provided_key, str):
+        return False
+
+    return hmac.compare_digest(provided_key, admin_key)
+
+
+def validate_device_credentials(data):
+    if not isinstance(data, dict):
+        return None
+
+    device_id = data.get("device_id")
+    device_token = data.get("device_token")
+
+    if not isinstance(device_id, str):
+        return None
+
+    if not isinstance(device_token, str):
+        return None
+
+    try:
+        device_id = str(uuid.UUID(device_id))
+    except ValueError:
+        return None
+
+    if not 20 <= len(device_token) <= 256:
+        return None
+
+    token_hash = hashlib.sha256(
+        device_token.encode()
+    ).hexdigest()
+
+    return device_id, token_hash
+
+
+def validate_uuid(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def verify_active_device(cursor, device_id, token_hash):
+    cursor.execute("""
+        SELECT device_name
+        FROM devices
+        WHERE device_id = %s
+          AND pairing_token_hash = %s
+          AND is_active = TRUE
+        LIMIT 1
+    """, (device_id, token_hash))
+
+    return cursor.fetchone()
+
+
+def verify_active_admin_device(cursor, device_id):
+    cursor.execute("""
+        SELECT device_name
+        FROM devices
+        WHERE device_id = %s
+          AND is_active = TRUE
+        LIMIT 1
+    """, (device_id,))
+
+    return cursor.fetchone()
+
+
+# =====================================================
+# WEBRTC SIGNALING HELPERS
+# =====================================================
+
+def save_webrtc_signal(
+    cursor,
+    device_id,
+    session_id,
+    sender,
+    recipient,
+    signal_type,
+    payload
+):
+    if signal_type not in {"offer", "answer", "ice", "stop"}:
+        return False
+
+    if not isinstance(payload, dict):
+        return False
+
+    cursor.execute("""
+        INSERT INTO webrtc_signals (
+            device_id,
+            session_id,
+            sender,
+            recipient,
+            signal_type,
+            payload
+        )
+        VALUES (%s, %s, %s, %s, %s, %s)
+    """, (
+        device_id,
+        session_id,
+        sender,
+        recipient,
+        signal_type,
+        json.dumps(payload)
+    ))
+
+    return True
+
+
+def get_webrtc_signals(cursor, device_id, session_id, recipient):
+    cursor.execute("""
+        SELECT
+            signal_id,
+            sender,
+            signal_type,
+            payload,
+            created_at
+        FROM webrtc_signals
+        WHERE device_id = %s
+          AND session_id = %s
+          AND recipient = %s
+          AND consumed = FALSE
+          AND created_at > NOW() - INTERVAL '1 hour'
+        ORDER BY created_at ASC
+        LIMIT 100
+        FOR UPDATE SKIP LOCKED
+    """, (device_id, session_id, recipient))
+
+    rows = cursor.fetchall()
+
+    signals = []
+
+    for row in rows:
+        try:
+            payload = json.loads(row[3])
+        except (TypeError, json.JSONDecodeError):
+            payload = {}
+
+        signals.append({
+            "signal_id": str(row[0]),
+            "sender": row[1],
+            "signal_type": row[2],
+            "payload": payload,
+            "created_at": row[4].isoformat() if row[4] else None
+        })
+
+        cursor.execute("""
+            UPDATE webrtc_signals
+            SET consumed = TRUE
+            WHERE signal_id = %s
+        """, (row[0],))
+
+    return signals
+
+
+# =====================================================
+# DASHBOARD
+# =====================================================
 
 @app.route("/")
 def dashboard():
@@ -130,16 +317,8 @@ def health():
 
 @app.route("/db-check")
 def database_check():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
                 result = cursor.fetchone()
@@ -153,6 +332,7 @@ def database_check():
 
     except Exception:
         app.logger.exception("Database connection failed")
+
         return jsonify({
             "status": "error",
             "message": "Database connection failed"
@@ -165,14 +345,6 @@ def database_check():
 
 @app.route("/api/pairing/request", methods=["POST"])
 def request_pairing():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
     device_name = data.get("device_name")
 
@@ -194,9 +366,8 @@ def request_pairing():
     code_hash = hash_pairing_code(pairing_code)
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
-
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS pending_pairings (
                         code_hash VARCHAR(64) PRIMARY KEY,
@@ -209,7 +380,8 @@ def request_pairing():
 
                 cursor.execute("""
                     DELETE FROM pending_pairings
-                    WHERE expires_at < NOW() OR used_at IS NOT NULL
+                    WHERE expires_at < NOW()
+                       OR used_at IS NOT NULL
                 """)
 
                 cursor.execute("""
@@ -235,6 +407,7 @@ def request_pairing():
 
     except Exception:
         app.logger.exception("Pairing code generation failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not generate pairing code"
@@ -243,14 +416,6 @@ def request_pairing():
 
 @app.route("/api/pairing/confirm", methods=["POST"])
 def confirm_pairing():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
 
     code = data.get("pairing_code")
@@ -280,11 +445,23 @@ def confirm_pairing():
 
     device_id = str(uuid.uuid4())
     device_token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(device_token.encode()).hexdigest()
+
+    token_hash = hashlib.sha256(
+        device_token.encode()
+    ).hexdigest()
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS pending_pairings (
+                        code_hash VARCHAR(64) PRIMARY KEY,
+                        device_name VARCHAR(100) NOT NULL,
+                        created_at TIMESTAMPTZ DEFAULT NOW(),
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        used_at TIMESTAMPTZ
+                    )
+                """)
 
                 cursor.execute("""
                     SELECT device_name
@@ -330,6 +507,7 @@ def confirm_pairing():
 
     except Exception:
         app.logger.exception("Device pairing failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not complete device pairing"
@@ -342,14 +520,6 @@ def confirm_pairing():
 
 @app.route("/api/device/authenticate", methods=["POST"])
 def authenticate_device():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
     credentials = validate_device_credentials(data)
 
@@ -362,7 +532,7 @@ def authenticate_device():
     device_id, token_hash = credentials
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("""
                     UPDATE devices
@@ -389,6 +559,7 @@ def authenticate_device():
 
     except Exception:
         app.logger.exception("Device authentication failed")
+
         return jsonify({
             "status": "error",
             "message": "Authentication service unavailable"
@@ -401,14 +572,6 @@ def authenticate_device():
 
 @app.route("/api/device/location", methods=["POST"])
 def update_device_location():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
     credentials = validate_device_credentials(data)
 
@@ -460,7 +623,7 @@ def update_device_location():
     device_id, token_hash = credentials
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("""
                     UPDATE devices
@@ -501,6 +664,7 @@ def update_device_location():
 
     except Exception:
         app.logger.exception("Location update failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not update device location"
@@ -513,14 +677,6 @@ def update_device_location():
 
 @app.route("/api/device/status", methods=["POST"])
 def update_device_status():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
     credentials = validate_device_credentials(data)
 
@@ -559,7 +715,7 @@ def update_device_status():
     device_id, token_hash = credentials
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 ensure_remote_schema(cursor)
 
@@ -597,6 +753,7 @@ def update_device_status():
 
     except Exception:
         app.logger.exception("Device status update failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not update device status"
@@ -609,14 +766,6 @@ def update_device_status():
 
 @app.route("/api/admin/commands", methods=["POST"])
 def create_remote_command():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
 
     if not verify_admin_key(data.get("admin_key")):
@@ -625,18 +774,10 @@ def create_remote_command():
             "message": "Administrator authorization failed"
         }), 401
 
-    device_id = data.get("device_id")
+    device_id = validate_uuid(data.get("device_id"))
     command_type = data.get("command")
 
-    if not isinstance(device_id, str):
-        return jsonify({
-            "status": "error",
-            "message": "Device ID is required"
-        }), 400
-
-    try:
-        device_id = str(uuid.UUID(device_id))
-    except ValueError:
+    if not device_id:
         return jsonify({
             "status": "error",
             "message": "Invalid device ID"
@@ -648,7 +789,6 @@ def create_remote_command():
             "message": "Unsupported command"
         }), 400
 
-    # Only Ring commands use a custom message.
     command_message = data.get("message", "")
 
     if command_type == "ring":
@@ -663,10 +803,7 @@ def create_remote_command():
         if len(command_message) > MAX_RING_MESSAGE_LENGTH:
             return jsonify({
                 "status": "error",
-                "message": (
-                    f"Ring message cannot exceed "
-                    f"{MAX_RING_MESSAGE_LENGTH} characters"
-                )
+                "message": "Ring message is too long"
             }), 400
     else:
         command_message = ""
@@ -674,18 +811,11 @@ def create_remote_command():
     command_id = str(uuid.uuid4())
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 ensure_remote_schema(cursor)
 
-                cursor.execute("""
-                    SELECT device_name
-                    FROM devices
-                    WHERE device_id = %s
-                      AND is_active = TRUE
-                """, (device_id,))
-
-                device = cursor.fetchone()
+                device = verify_active_admin_device(cursor, device_id)
 
                 if not device:
                     return jsonify({
@@ -727,6 +857,7 @@ def create_remote_command():
 
     except Exception:
         app.logger.exception("Remote command creation failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not create remote command"
@@ -739,14 +870,6 @@ def create_remote_command():
 
 @app.route("/api/device/commands", methods=["POST"])
 def get_device_commands():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
     credentials = validate_device_credentials(data)
 
@@ -759,19 +882,15 @@ def get_device_commands():
     device_id, token_hash = credentials
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 ensure_remote_schema(cursor)
 
-                cursor.execute("""
-                    SELECT device_name
-                    FROM devices
-                    WHERE device_id = %s
-                      AND pairing_token_hash = %s
-                      AND is_active = TRUE
-                """, (device_id, token_hash))
-
-                device = cursor.fetchone()
+                device = verify_active_device(
+                    cursor,
+                    device_id,
+                    token_hash
+                )
 
                 if not device:
                     return jsonify({
@@ -808,7 +927,6 @@ def get_device_commands():
                 """, (device_id,))
 
                 rows = cursor.fetchall()
-
                 commands = []
 
                 for row in rows:
@@ -832,6 +950,7 @@ def get_device_commands():
 
     except Exception:
         app.logger.exception("Device command retrieval failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not retrieve device commands"
@@ -844,14 +963,6 @@ def get_device_commands():
 
 @app.route("/api/device/commands/ack", methods=["POST"])
 def acknowledge_device_command():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
     credentials = validate_device_credentials(data)
 
@@ -863,13 +974,11 @@ def acknowledge_device_command():
 
     device_id, token_hash = credentials
 
-    command_id = data.get("command_id")
+    command_id = validate_uuid(data.get("command_id"))
     result = data.get("result")
     message = data.get("message", "")
 
-    try:
-        command_id = str(uuid.UUID(command_id))
-    except (ValueError, TypeError):
+    if not command_id:
         return jsonify({
             "status": "error",
             "message": "Invalid command ID"
@@ -890,7 +999,7 @@ def acknowledge_device_command():
     message = message[:500]
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 ensure_remote_schema(cursor)
 
@@ -934,21 +1043,19 @@ def acknowledge_device_command():
 
     except Exception:
         app.logger.exception("Command acknowledgement failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not acknowledge command"
         }), 500
 
+
+# =====================================================
+# REMOVE DEVICE
+# =====================================================
+
 @app.route("/api/admin/devices/remove", methods=["POST"])
 def remove_admin_device():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
 
     if not verify_admin_key(data.get("admin_key")):
@@ -957,18 +1064,16 @@ def remove_admin_device():
             "message": "Administrator authorization failed"
         }), 401
 
-    device_id = data.get("device_id")
+    device_id = validate_uuid(data.get("device_id"))
 
-    try:
-        device_id = str(uuid.UUID(device_id))
-    except (ValueError, TypeError):
+    if not device_id:
         return jsonify({
             "status": "error",
             "message": "Invalid device ID"
         }), 400
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("""
                     UPDATE devices
@@ -994,11 +1099,11 @@ def remove_admin_device():
 
     except Exception:
         app.logger.exception("Device removal failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not remove device"
         }), 500
-
 
 
 # =====================================================
@@ -1007,25 +1112,16 @@ def remove_admin_device():
 
 @app.route("/api/admin/devices", methods=["POST"])
 def get_admin_devices():
-    database_url = get_database_url()
-
-    if not database_url:
-        return jsonify({
-            "status": "error",
-            "message": "Database configuration missing"
-        }), 500
-
     data = request.get_json(silent=True) or {}
-    admin_key = data.get("admin_key")
 
-    if not verify_admin_key(admin_key):
+    if not verify_admin_key(data.get("admin_key")):
         return jsonify({
             "status": "error",
             "message": "Administrator authorization failed"
         }), 401
 
     try:
-        with psycopg.connect(database_url, connect_timeout=10) as connection:
+        with get_db() as connection:
             with connection.cursor() as cursor:
                 ensure_remote_schema(cursor)
 
@@ -1075,11 +1171,300 @@ def get_admin_devices():
 
     except Exception:
         app.logger.exception("Admin device list request failed")
+
         return jsonify({
             "status": "error",
             "message": "Could not retrieve device information"
         }), 500
 
+
+# =====================================================
+# WEBRTC: DEVICE SENDS OFFER / ICE / STOP
+# =====================================================
+
+@app.route("/api/device/webrtc/signal", methods=["POST"])
+def device_webrtc_signal():
+    data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
+
+    if not credentials:
+        return jsonify({
+            "success": False,
+            "error": "Invalid device credentials"
+        }), 401
+
+    device_id, token_hash = credentials
+
+    session_id = validate_uuid(data.get("session_id"))
+    signal_type = data.get("signal_type")
+    payload = data.get("payload", {})
+
+    if not session_id:
+        return jsonify({
+            "success": False,
+            "error": "Valid session ID is required"
+        }), 400
+
+    if signal_type not in {"offer", "ice", "stop"}:
+        return jsonify({
+            "success": False,
+            "error": "Invalid device signal type"
+        }), 400
+
+    if not isinstance(payload, dict):
+        return jsonify({
+            "success": False,
+            "error": "Invalid payload"
+        }), 400
+
+    try:
+        with get_db() as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                device = verify_active_device(
+                    cursor,
+                    device_id,
+                    token_hash
+                )
+
+                if not device:
+                    return jsonify({
+                        "success": False,
+                        "error": "Unauthorized device"
+                    }), 401
+
+                save_webrtc_signal(
+                    cursor,
+                    device_id,
+                    session_id,
+                    "device",
+                    "admin",
+                    signal_type,
+                    payload
+                )
+
+        return jsonify({
+            "success": True,
+            "message": "WebRTC signal received",
+            "session_id": session_id
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device WebRTC signal failed")
+
+        return jsonify({
+            "success": False,
+            "error": "Could not process WebRTC signal"
+        }), 500
+
+
+# =====================================================
+# WEBRTC: DEVICE RECEIVES ANSWER / ICE / STOP
+# =====================================================
+
+@app.route("/api/device/webrtc/messages", methods=["POST"])
+def device_webrtc_messages():
+    data = request.get_json(silent=True) or {}
+    credentials = validate_device_credentials(data)
+
+    if not credentials:
+        return jsonify({
+            "success": False,
+            "error": "Invalid device credentials"
+        }), 401
+
+    device_id, token_hash = credentials
+    session_id = validate_uuid(data.get("session_id"))
+
+    if not session_id:
+        return jsonify({
+            "success": False,
+            "error": "Valid session ID is required"
+        }), 400
+
+    try:
+        with get_db() as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                device = verify_active_device(
+                    cursor,
+                    device_id,
+                    token_hash
+                )
+
+                if not device:
+                    return jsonify({
+                        "success": False,
+                        "error": "Unauthorized device"
+                    }), 401
+
+                signals = get_webrtc_signals(
+                    cursor,
+                    device_id,
+                    session_id,
+                    "device"
+                )
+
+        return jsonify({
+            "success": True,
+            "session_id": session_id,
+            "signals": signals
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device WebRTC polling failed")
+
+        return jsonify({
+            "success": False,
+            "error": "Could not retrieve WebRTC messages"
+        }), 500
+
+
+# =====================================================
+# WEBRTC: ADMIN SENDS ANSWER / ICE / STOP
+# =====================================================
+
+@app.route("/api/admin/webrtc/signal", methods=["POST"])
+def admin_webrtc_signal():
+    data = request.get_json(silent=True) or {}
+
+    if not verify_admin_key(data.get("admin_key")):
+        return jsonify({
+            "success": False,
+            "error": "Administrator authorization failed"
+        }), 401
+
+    device_id = validate_uuid(data.get("device_id"))
+    session_id = validate_uuid(data.get("session_id"))
+
+    signal_type = data.get("signal_type")
+    payload = data.get("payload", {})
+
+    if not device_id or not session_id:
+        return jsonify({
+            "success": False,
+            "error": "Valid device ID and session ID are required"
+        }), 400
+
+    if signal_type not in {"answer", "ice", "stop"}:
+        return jsonify({
+            "success": False,
+            "error": "Invalid administrator signal type"
+        }), 400
+
+    if not isinstance(payload, dict):
+        return jsonify({
+            "success": False,
+            "error": "Invalid payload"
+        }), 400
+
+    try:
+        with get_db() as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                device = verify_active_admin_device(
+                    cursor,
+                    device_id
+                )
+
+                if not device:
+                    return jsonify({
+                        "success": False,
+                        "error": "Device not found or inactive"
+                    }), 404
+
+                save_webrtc_signal(
+                    cursor,
+                    device_id,
+                    session_id,
+                    "admin",
+                    "device",
+                    signal_type,
+                    payload
+                )
+
+        return jsonify({
+            "success": True,
+            "message": "WebRTC signal sent",
+            "session_id": session_id
+        }), 200
+
+    except Exception:
+        app.logger.exception("Admin WebRTC signal failed")
+
+        return jsonify({
+            "success": False,
+            "error": "Could not send WebRTC signal"
+        }), 500
+
+
+# =====================================================
+# WEBRTC: ADMIN RECEIVES OFFER / ICE / STOP
+# =====================================================
+
+@app.route("/api/admin/webrtc/messages", methods=["POST"])
+def admin_webrtc_messages():
+    data = request.get_json(silent=True) or {}
+
+    if not verify_admin_key(data.get("admin_key")):
+        return jsonify({
+            "success": False,
+            "error": "Administrator authorization failed"
+        }), 401
+
+    device_id = validate_uuid(data.get("device_id"))
+    session_id = validate_uuid(data.get("session_id"))
+
+    if not device_id or not session_id:
+        return jsonify({
+            "success": False,
+            "error": "Valid device ID and session ID are required"
+        }), 400
+
+    try:
+        with get_db() as connection:
+            with connection.cursor() as cursor:
+                ensure_remote_schema(cursor)
+
+                device = verify_active_admin_device(
+                    cursor,
+                    device_id
+                )
+
+                if not device:
+                    return jsonify({
+                        "success": False,
+                        "error": "Device not found or inactive"
+                    }), 404
+
+                signals = get_webrtc_signals(
+                    cursor,
+                    device_id,
+                    session_id,
+                    "admin"
+                )
+
+        return jsonify({
+            "success": True,
+            "session_id": session_id,
+            "signals": signals
+        }), 200
+
+    except Exception:
+        app.logger.exception("Admin WebRTC polling failed")
+
+        return jsonify({
+            "success": False,
+            "error": "Could not retrieve WebRTC messages"
+        }), 500
+
+
+# =====================================================
+# APPLICATION START
+# =====================================================
 
 if __name__ == "__main__":
     app.run(debug=False)
