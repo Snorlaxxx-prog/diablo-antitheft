@@ -52,6 +52,11 @@
             font-size: 13px;
         }
 
+        .section-title {
+            color: #C9A66B;
+            margin-bottom: 18px;
+        }
+
         .cards {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -76,6 +81,59 @@
             font-size: 14px;
         }
 
+        .pairing-panel {
+            margin-top: 30px;
+            background: #211A29;
+            border: 1px solid #392b40;
+            border-radius: 12px;
+            padding: 25px;
+        }
+
+        .pairing-panel h3 {
+            color: #C9A66B;
+            margin-bottom: 12px;
+        }
+
+        .pairing-panel p {
+            color: #aaa;
+            font-size: 14px;
+            margin-bottom: 18px;
+        }
+
+        input {
+            width: 100%;
+            padding: 14px;
+            background: #100D13;
+            border: 1px solid #59445f;
+            border-radius: 7px;
+            color: white;
+            font-size: 18px;
+            letter-spacing: 3px;
+            text-align: center;
+            text-transform: uppercase;
+            outline: none;
+        }
+
+        input:focus {
+            border-color: #C9A66B;
+        }
+
+        button {
+            width: 100%;
+            padding: 14px;
+            margin-top: 14px;
+            background: #A51E35;
+            color: white;
+            border: none;
+            border-radius: 7px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background: #c02a45;
+        }
+
         .map {
             margin-top: 25px;
             min-height: 250px;
@@ -88,6 +146,16 @@
             color: #aaa;
             text-align: center;
             padding: 20px;
+        }
+
+        .message {
+            margin-top: 15px;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        .device-list {
+            margin-top: 30px;
         }
 
         footer {
@@ -116,11 +184,30 @@
         <h2>Administrator Dashboard</h2>
         <p class="subtitle">ANTI-THEFT CONTROL CENTER</p>
 
+        <section class="pairing-panel">
+            <h3>PAIR NEW DEVICE</h3>
+            <p>
+                Enter the temporary pairing code displayed
+                on your DIABLO Android application.
+            </p>
+
+            <form id="pairingForm">
+                <input id="pairingCode" type="text" maxlength="8" minlength="8" placeholder="ENTER 8-CHARACTER CODE"
+                    autocomplete="off" required>
+
+                <button type="submit" id="pairButton">
+                    PAIR DEVICE
+                </button>
+            </form>
+
+            <div class="message" id="pairingMessage"></div>
+        </section>
+
         <section class="cards">
 
             <div class="card">
                 <h3>Protected Device</h3>
-                <p class="status">Not paired yet</p>
+                <p class="status" id="deviceStatus">Not paired yet</p>
             </div>
 
             <div class="card">
@@ -151,6 +238,30 @@
     <footer>
         DIABLO ANTI-THEFT SYSTEM © 2026
     </footer>
+
+    <script>
+        const pairingForm = document.getElementById("pairingForm");
+
+        pairingForm.addEventListener("submit", function (event) {
+            event.preventDefault();
+
+            const code = document.getElementById("pairingCode").value
+                .trim()
+                .toUpperCase();
+
+            const message = document.getElementById("pairingMessage");
+
+            if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
+                message.style.color = "#A51E35";
+                message.textContent = "Please enter a valid 8-character code.";
+                return;
+            }
+
+            message.style.color = "#C9A66B";
+            message.textContent =
+                "The pairing interface is ready. Server confirmation will be connected in the next step.";
+        });
+    </script>
 
 </body>
 
