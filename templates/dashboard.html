@@ -52,11 +52,6 @@
             font-size: 13px;
         }
 
-        .section-title {
-            color: #C9A66B;
-            margin-bottom: 18px;
-        }
-
         .cards {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -64,14 +59,16 @@
             margin-top: 30px;
         }
 
-        .card {
+        .card,
+        .pairing-panel {
             background: #211A29;
             border: 1px solid #392b40;
             border-radius: 12px;
             padding: 25px;
         }
 
-        .card h3 {
+        .card h3,
+        .pairing-panel h3 {
             color: #C9A66B;
             margin-bottom: 15px;
         }
@@ -83,34 +80,24 @@
 
         .pairing-panel {
             margin-top: 30px;
-            background: #211A29;
-            border: 1px solid #392b40;
-            border-radius: 12px;
-            padding: 25px;
-        }
-
-        .pairing-panel h3 {
-            color: #C9A66B;
-            margin-bottom: 12px;
         }
 
         .pairing-panel p {
             color: #aaa;
             font-size: 14px;
             margin-bottom: 18px;
+            line-height: 1.5;
         }
 
         input {
             width: 100%;
             padding: 14px;
+            margin-bottom: 12px;
             background: #100D13;
             border: 1px solid #59445f;
             border-radius: 7px;
             color: white;
-            font-size: 18px;
-            letter-spacing: 3px;
-            text-align: center;
-            text-transform: uppercase;
+            font-size: 16px;
             outline: none;
         }
 
@@ -118,10 +105,17 @@
             border-color: #C9A66B;
         }
 
+        #pairingCode {
+            font-size: 18px;
+            letter-spacing: 3px;
+            text-align: center;
+            text-transform: uppercase;
+        }
+
         button {
             width: 100%;
             padding: 14px;
-            margin-top: 14px;
+            margin-top: 5px;
             background: #A51E35;
             color: white;
             border: none;
@@ -132,6 +126,17 @@
 
         button:hover {
             background: #c02a45;
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: wait;
+        }
+
+        .message {
+            margin-top: 15px;
+            font-size: 14px;
+            line-height: 1.5;
         }
 
         .map {
@@ -146,16 +151,6 @@
             color: #aaa;
             text-align: center;
             padding: 20px;
-        }
-
-        .message {
-            margin-top: 15px;
-            font-size: 14px;
-            line-height: 1.5;
-        }
-
-        .device-list {
-            margin-top: 30px;
         }
 
         footer {
@@ -181,26 +176,34 @@
     </header>
 
     <main>
+
         <h2>Administrator Dashboard</h2>
         <p class="subtitle">ANTI-THEFT CONTROL CENTER</p>
 
         <section class="pairing-panel">
+
             <h3>PAIR NEW DEVICE</h3>
+
             <p>
                 Enter the temporary pairing code displayed
                 on your DIABLO Android application.
             </p>
 
             <form id="pairingForm">
+
                 <input id="pairingCode" type="text" maxlength="8" minlength="8" placeholder="ENTER 8-CHARACTER CODE"
                     autocomplete="off" required>
+
+                <input id="adminKey" type="password" placeholder="ENTER ADMINISTRATOR KEY" autocomplete="off" required>
 
                 <button type="submit" id="pairButton">
                     PAIR DEVICE
                 </button>
+
             </form>
 
             <div class="message" id="pairingMessage"></div>
+
         </section>
 
         <section class="cards">
@@ -233,6 +236,7 @@
                 <p>Map integration coming soon.</p>
             </div>
         </section>
+
     </main>
 
     <footer>
@@ -240,27 +244,74 @@
     </footer>
 
     <script>
-        const pairingForm = document.getElementById("pairingForm");
 
-        pairingForm.addEventListener("submit", function (event) {
+        const pairingForm = document.getElementById("pairingForm");
+        const pairingMessage = document.getElementById("pairingMessage");
+        const pairButton = document.getElementById("pairButton");
+
+        pairingForm.addEventListener("submit", async function (event) {
+
             event.preventDefault();
 
-            const code = document.getElementById("pairingCode").value
-                .trim()
-                .toUpperCase();
+            const code = document.getElementById("pairingCode")
+                .value.trim().toUpperCase();
 
-            const message = document.getElementById("pairingMessage");
+            const adminKey = document.getElementById("adminKey").value;
 
             if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
-                message.style.color = "#A51E35";
-                message.textContent = "Please enter a valid 8-character code.";
+                pairingMessage.style.color = "#A51E35";
+                pairingMessage.textContent = "Please enter a valid 8-character pairing code.";
                 return;
             }
 
-            message.style.color = "#C9A66B";
-            message.textContent =
-                "The pairing interface is ready. Server confirmation will be connected in the next step.";
+            pairButton.disabled = true;
+            pairButton.textContent = "VERIFYING...";
+            pairingMessage.style.color = "#C9A66B";
+            pairingMessage.textContent = "Connecting to DIABLO server...";
+
+            try {
+
+                const response = await fetch("/api/pairing/confirm", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        pairing_code: code,
+                        admin_key: adminKey
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(result.message || "Pairing failed.");
+                }
+
+                pairingMessage.style.color = "#6EB58B";
+                pairingMessage.textContent =
+                    "SUCCESS! " + result.device_name + " has been paired.";
+
+                document.getElementById("deviceStatus").textContent =
+                    result.device_name + " - PAIRED";
+
+                document.getElementById("pairingCode").value = "";
+                document.getElementById("adminKey").value = "";
+
+            } catch (error) {
+
+                pairingMessage.style.color = "#A51E35";
+                pairingMessage.textContent = error.message;
+
+            } finally {
+
+                pairButton.disabled = false;
+                pairButton.textContent = "PAIR DEVICE";
+
+            }
+
         });
+
     </script>
 
 </body>
