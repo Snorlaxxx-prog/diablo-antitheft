@@ -740,13 +740,42 @@
                 device.device_name + ".";
         }
 
-        async function sendRemoteCommand(deviceId, command, messageElement) {
+        async function sendRemoteCommand(
+            deviceId,
+            command,
+            messageElement
+        ) {
             const adminKey = getAdminKey();
 
             if (!adminKey) {
                 messageElement.textContent =
                     "Enter your administrator key first.";
                 return;
+            }
+
+            let customMessage = "";
+
+            if (command === "ring") {
+                customMessage = window.prompt(
+                    "Enter the message to display on your phone:",
+                    "DIABLO SECURITY ALERT"
+                );
+
+                if (customMessage === null) {
+                    return;
+                }
+
+                customMessage = customMessage.trim();
+
+                if (!customMessage) {
+                    alert("Please enter a Ring notification message.");
+                    return;
+                }
+
+                if (customMessage.length > 300) {
+                    alert("Your message cannot exceed 300 characters.");
+                    return;
+                }
             }
 
             if (command === "lock_screen") {
@@ -764,19 +793,26 @@
             buttons.forEach(button => button.disabled = true);
 
             messageElement.style.color = "#C9A66B";
-            messageElement.textContent = "Sending command to DIABLO server...";
+            messageElement.textContent =
+                "Sending command to DIABLO server...";
 
             try {
+                const payload = {
+                    admin_key: adminKey,
+                    device_id: deviceId,
+                    command: command
+                };
+
+                if (command === "ring") {
+                    payload.message = customMessage;
+                }
+
                 const response = await fetch("/api/admin/commands", {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json"
                     },
-                    body: JSON.stringify({
-                        admin_key: adminKey,
-                        device_id: deviceId,
-                        command: command
-                    })
+                    body: JSON.stringify(payload)
                 });
 
                 const result = await response.json();
@@ -788,8 +824,14 @@
                 }
 
                 messageElement.style.color = "#6EB58B";
-                messageElement.textContent =
-                    "Command queued successfully. Waiting for the phone to receive it.";
+
+                if (command === "ring") {
+                    messageElement.textContent =
+                        "Ring command queued. Message: " + customMessage;
+                } else {
+                    messageElement.textContent =
+                        "Command queued successfully. Waiting for the phone to receive it.";
+                }
 
             } catch (error) {
                 messageElement.style.color = "#E6A1A1";
@@ -849,6 +891,11 @@
             const controls = document.createElement("div");
             controls.className = "device-controls";
 
+            const commandMessage = document.createElement("div");
+            commandMessage.className = "command-message";
+            commandMessage.textContent =
+                "Remote commands are ready.";
+
             const viewButton = document.createElement("button");
             viewButton.type = "button";
             viewButton.textContent = "VIEW LOCATION";
@@ -872,7 +919,11 @@
             ringButton.textContent = "RING DEVICE";
 
             ringButton.addEventListener("click", function () {
-                sendRemoteCommand(device.device_id, "ring", commandMessage);
+                sendRemoteCommand(
+                    device.device_id,
+                    "ring",
+                    commandMessage
+                );
             });
 
             const locationButton = document.createElement("button");
@@ -900,11 +951,6 @@
                     commandMessage
                 );
             });
-
-            const commandMessage = document.createElement("div");
-            commandMessage.className = "command-message";
-            commandMessage.textContent =
-                "Remote commands are waiting for Android integration.";
 
             controls.appendChild(viewButton);
             controls.appendChild(ringButton);

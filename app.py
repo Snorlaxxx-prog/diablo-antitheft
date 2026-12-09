@@ -19,6 +19,8 @@ ALLOWED_COMMANDS = {
     "lock_screen"
 }
 
+MAX_RING_MESSAGE_LENGTH = 300
+
 
 def get_database_url():
     return os.environ.get("DATABASE_URL")
@@ -89,6 +91,7 @@ def ensure_remote_schema(cursor):
             device_id UUID NOT NULL REFERENCES devices(device_id)
                 ON DELETE CASCADE,
             command_type VARCHAR(40) NOT NULL,
+            command_message VARCHAR(300) NOT NULL DEFAULT '',
             status VARCHAR(20) NOT NULL DEFAULT 'pending',
             result_message VARCHAR(500),
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -96,6 +99,13 @@ def ensure_remote_schema(cursor):
             acknowledged_at TIMESTAMPTZ,
             expires_at TIMESTAMPTZ NOT NULL
         )
+    """)
+
+    # Adds the message column to existing installations.
+    cursor.execute("""
+        ALTER TABLE diablo_remote_commands
+        ADD COLUMN IF NOT EXISTS command_message
+        VARCHAR(300) NOT NULL DEFAULT ''
     """)
 
     cursor.execute("""
@@ -148,6 +158,10 @@ def database_check():
             "message": "Database connection failed"
         }), 500
 
+
+# =====================================================
+# DEVICE PAIRING
+# =====================================================
 
 @app.route("/api/pairing/request", methods=["POST"])
 def request_pairing():
@@ -322,6 +336,10 @@ def confirm_pairing():
         }), 500
 
 
+# =====================================================
+# DEVICE AUTHENTICATION
+# =====================================================
+
 @app.route("/api/device/authenticate", methods=["POST"])
 def authenticate_device():
     database_url = get_database_url()
@@ -376,6 +394,10 @@ def authenticate_device():
             "message": "Authentication service unavailable"
         }), 500
 
+
+# =====================================================
+# LOCATION UPDATES
+# =====================================================
 
 @app.route("/api/device/location", methods=["POST"])
 def update_device_location():
@@ -485,6 +507,10 @@ def update_device_location():
         }), 500
 
 
+# =====================================================
+# DEVICE STATUS
+# =====================================================
+
 @app.route("/api/device/status", methods=["POST"])
 def update_device_status():
     database_url = get_database_url()
@@ -577,6 +603,10 @@ def update_device_status():
         }), 500
 
 
+# =====================================================
+# CREATE REMOTE COMMAND
+# =====================================================
+
 @app.route("/api/admin/commands", methods=["POST"])
 def create_remote_command():
     database_url = get_database_url()
@@ -612,11 +642,34 @@ def create_remote_command():
             "message": "Invalid device ID"
         }), 400
 
-    if command_type not in ALLOWED_COMMANDS:
+    if not isinstance(command_type, str) or command_type not in ALLOWED_COMMANDS:
         return jsonify({
             "status": "error",
             "message": "Unsupported command"
         }), 400
+
+    # Only Ring commands use a custom message.
+    command_message = data.get("message", "")
+
+    if command_type == "ring":
+        if not isinstance(command_message, str):
+            return jsonify({
+                "status": "error",
+                "message": "Ring message must be text"
+            }), 400
+
+        command_message = command_message.strip()
+
+        if len(command_message) > MAX_RING_MESSAGE_LENGTH:
+            return jsonify({
+                "status": "error",
+                "message": (
+                    f"Ring message cannot exceed "
+                    f"{MAX_RING_MESSAGE_LENGTH} characters"
+                )
+            }), 400
+    else:
+        command_message = ""
 
     command_id = str(uuid.uuid4())
 
@@ -645,21 +698,29 @@ def create_remote_command():
                         command_id,
                         device_id,
                         command_type,
+                        command_message,
                         expires_at
                     )
                     VALUES (
                         %s,
                         %s,
                         %s,
+                        %s,
                         NOW() + INTERVAL '5 minutes'
                     )
-                """, (command_id, device_id, command_type))
+                """, (
+                    command_id,
+                    device_id,
+                    command_type,
+                    command_message
+                ))
 
         return jsonify({
             "status": "success",
             "message": "Remote command queued",
             "command_id": command_id,
             "command": command_type,
+            "command_message": command_message,
             "device_name": device[0],
             "expires_in_seconds": 300
         }), 201
@@ -671,6 +732,10 @@ def create_remote_command():
             "message": "Could not create remote command"
         }), 500
 
+
+# =====================================================
+# DEVICE COMMAND POLLING
+# =====================================================
 
 @app.route("/api/device/commands", methods=["POST"])
 def get_device_commands():
@@ -723,7 +788,10 @@ def get_device_commands():
                 """, (device_id,))
 
                 cursor.execute("""
-                    SELECT command_id, command_type
+                    SELECT
+                        command_id,
+                        command_type,
+                        command_message
                     FROM diablo_remote_commands
                     WHERE device_id = %s
                       AND expires_at > NOW()
@@ -753,7 +821,8 @@ def get_device_commands():
 
                     commands.append({
                         "command_id": str(row[0]),
-                        "command": row[1]
+                        "command": row[1],
+                        "message": row[2] or ""
                     })
 
         return jsonify({
@@ -768,6 +837,10 @@ def get_device_commands():
             "message": "Could not retrieve device commands"
         }), 500
 
+
+# =====================================================
+# ACKNOWLEDGE COMMAND
+# =====================================================
 
 @app.route("/api/device/commands/ack", methods=["POST"])
 def acknowledge_device_command():
@@ -866,6 +939,10 @@ def acknowledge_device_command():
             "message": "Could not acknowledge command"
         }), 500
 
+
+# =====================================================
+# ADMIN DEVICE LIST
+# =====================================================
 
 @app.route("/api/admin/devices", methods=["POST"])
 def get_admin_devices():
