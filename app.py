@@ -939,6 +939,67 @@ def acknowledge_device_command():
             "message": "Could not acknowledge command"
         }), 500
 
+@app.route("/api/admin/devices/remove", methods=["POST"])
+def remove_admin_device():
+    database_url = get_database_url()
+
+    if not database_url:
+        return jsonify({
+            "status": "error",
+            "message": "Database configuration missing"
+        }), 500
+
+    data = request.get_json(silent=True) or {}
+
+    if not verify_admin_key(data.get("admin_key")):
+        return jsonify({
+            "status": "error",
+            "message": "Administrator authorization failed"
+        }), 401
+
+    device_id = data.get("device_id")
+
+    try:
+        device_id = str(uuid.UUID(device_id))
+    except (ValueError, TypeError):
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device ID"
+        }), 400
+
+    try:
+        with psycopg.connect(database_url, connect_timeout=10) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    UPDATE devices
+                    SET is_active = FALSE
+                    WHERE device_id = %s
+                      AND is_active = TRUE
+                    RETURNING device_name
+                """, (device_id,))
+
+                device = cursor.fetchone()
+
+        if not device:
+            return jsonify({
+                "status": "error",
+                "message": "Device not found or already removed"
+            }), 404
+
+        return jsonify({
+            "status": "success",
+            "message": "Device successfully removed",
+            "device_name": device[0]
+        }), 200
+
+    except Exception:
+        app.logger.exception("Device removal failed")
+        return jsonify({
+            "status": "error",
+            "message": "Could not remove device"
+        }), 500
+
+
 
 # =====================================================
 # ADMIN DEVICE LIST
@@ -983,6 +1044,7 @@ def get_admin_devices():
                         tracking_active,
                         status_updated_at
                     FROM devices
+                    WHERE is_active = TRUE
                     ORDER BY paired_at DESC
                 """)
 

@@ -314,7 +314,7 @@
             font-size: 12px;
         }
 
-        /* RING MESSAGE MODAL */
+        /* SHARED MODAL */
 
         .modal-overlay {
             display: none;
@@ -332,17 +332,6 @@
             display: flex;
         }
 
-        .ring-modal {
-            width: 100%;
-            max-width: 480px;
-            background: #19141E;
-            border: 1px solid #59445f;
-            border-radius: 15px;
-            padding: 25px;
-            box-shadow: 0 15px 60px rgba(0, 0, 0, 0.6);
-            animation: modalAppear 0.2s ease-out;
-        }
-
         @keyframes modalAppear {
             from {
                 opacity: 0;
@@ -353,6 +342,19 @@
                 opacity: 1;
                 transform: translateY(0) scale(1);
             }
+        }
+
+        /* RING MESSAGE MODAL */
+
+        .ring-modal {
+            width: 100%;
+            max-width: 480px;
+            background: #19141E;
+            border: 1px solid #59445f;
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 15px 60px rgba(0, 0, 0, 0.6);
+            animation: modalAppear 0.2s ease-out;
         }
 
         .modal-header {
@@ -528,6 +530,59 @@
             background: #c02a45;
         }
 
+        /* LOCK SCREEN MODAL */
+
+        .lock-modal {
+            width: 100%;
+            max-width: 430px;
+            background: #19141E;
+            border: 1px solid #C9A66B;
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 15px 60px rgba(0, 0, 0, 0.6);
+            animation: modalAppear 0.2s ease-out;
+        }
+
+        .lock-modal h2 {
+            color: #C9A66B;
+            letter-spacing: 2px;
+            margin-bottom: 18px;
+        }
+
+        .lock-modal p {
+            color: #aaa;
+            font-size: 14px;
+            line-height: 1.6;
+            margin-bottom: 15px;
+        }
+
+        .lock-warning {
+            background: #100D13;
+            border: 1px solid #A51E35;
+            border-radius: 8px;
+            padding: 13px;
+            color: #E6A1A1 !important;
+        }
+
+        .lock-modal-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        .lock-modal-actions button {
+            margin: 0;
+        }
+
+        .lock-cancel {
+            background: #59445f;
+        }
+
+        .lock-confirm {
+            background: #A51E35;
+        }
+
         @media (max-width: 600px) {
             header {
                 padding: 20px;
@@ -546,7 +601,8 @@
                 width: 100%;
             }
 
-            .ring-modal {
+            .ring-modal,
+            .lock-modal {
                 padding: 20px;
             }
         }
@@ -710,8 +766,8 @@
             </div>
 
             <p class="modal-description">
-                Compose the message that will appear in the notification
-                on your protected Android phone.
+                Compose the message that will appear in the floating
+                DIABLO security alert on your protected Android phone.
             </p>
 
             <label class="modal-label" for="ringMessageInput">
@@ -725,7 +781,7 @@
                 <span id="characterCount">21</span> / 300 characters
             </div>
 
-            <p class="preview-label">LIVE PHONE NOTIFICATION PREVIEW</p>
+            <p class="preview-label">LIVE FLOATING ALERT PREVIEW</p>
 
             <div class="phone-preview">
 
@@ -767,6 +823,43 @@
         </div>
     </div>
 
+    <!-- LOCK SCREEN CONFIRMATION MODAL -->
+
+    <div class="modal-overlay" id="lockModalOverlay">
+        <div class="lock-modal" role="dialog" aria-modal="true" aria-labelledby="lockModalTitle">
+
+            <h2 id="lockModalTitle">DIABLO LOCK SCREEN</h2>
+
+            <p>
+                You are about to send a remote screen-lock command
+                to your selected protected device.
+            </p>
+
+            <p class="lock-warning">
+                WARNING: The phone must have DIABLO Device Administrator
+                permission enabled. The phone must also be online to
+                receive the command.
+            </p>
+
+            <p id="lockDeviceName">
+                Selected device: Unknown
+            </p>
+
+            <div class="lock-modal-actions">
+
+                <button type="button" class="lock-cancel" id="cancelLockButton">
+                    CANCEL
+                </button>
+
+                <button type="button" class="lock-confirm" id="confirmLockButton">
+                    CONFIRM LOCK
+                </button>
+
+            </div>
+
+        </div>
+    </div>
+
     <script>
 
         const pairingForm = document.getElementById("pairingForm");
@@ -792,13 +885,23 @@
         const sendRingButton =
             document.getElementById("sendRingButton");
 
+        const lockModalOverlay =
+            document.getElementById("lockModalOverlay");
+
+        const confirmLockButton =
+            document.getElementById("confirmLockButton");
+
         let map = null;
         let deviceMarkers = {};
         let selectedDeviceId = null;
         let refreshTimer = null;
         let isLoadingDevices = false;
+
         let pendingRingDeviceId = null;
         let pendingRingMessageElement = null;
+
+        let pendingLockDeviceId = null;
+        let pendingLockMessageElement = null;
 
         function hideQrCode() {
             qrPanel.style.display = "none";
@@ -835,8 +938,59 @@
         }
 
         function getAdminKey() {
-            return adminKeyInput.value;
+            return adminKeyInput.value.trim();
         }
+
+        /* LOCK SCREEN MODAL FUNCTIONS */
+
+        function openLockModal(deviceId, messageElement, deviceName) {
+            pendingLockDeviceId = deviceId;
+            pendingLockMessageElement = messageElement;
+
+            document.getElementById("lockDeviceName").textContent =
+                "Selected device: " + deviceName;
+
+            lockModalOverlay.classList.add("active");
+        }
+
+        function closeLockModal() {
+            lockModalOverlay.classList.remove("active");
+
+            pendingLockDeviceId = null;
+            pendingLockMessageElement = null;
+
+            confirmLockButton.disabled = false;
+            confirmLockButton.textContent = "CONFIRM LOCK";
+        }
+
+        document.getElementById("cancelLockButton")
+            .addEventListener("click", closeLockModal);
+
+        lockModalOverlay.addEventListener("click", function (event) {
+            if (event.target === lockModalOverlay) {
+                closeLockModal();
+            }
+        });
+
+        confirmLockButton.addEventListener("click", async function () {
+            if (!pendingLockDeviceId || !pendingLockMessageElement) {
+                return;
+            }
+
+            const deviceId = pendingLockDeviceId;
+            const messageElement = pendingLockMessageElement;
+
+            confirmLockButton.disabled = true;
+            confirmLockButton.textContent = "SENDING...";
+
+            await sendRemoteCommand(
+                deviceId,
+                "lock_screen",
+                messageElement
+            );
+
+            closeLockModal();
+        });
 
         /* RING MODAL FUNCTIONS */
 
@@ -890,11 +1044,14 @@
         });
 
         document.addEventListener("keydown", function (event) {
-            if (
-                event.key === "Escape" &&
-                ringModalOverlay.classList.contains("active")
-            ) {
+            if (event.key !== "Escape") return;
+
+            if (ringModalOverlay.classList.contains("active")) {
                 closeRingModal();
+            }
+
+            if (lockModalOverlay.classList.contains("active")) {
+                closeLockModal();
             }
         });
 
@@ -906,7 +1063,7 @@
             const customMessage = ringMessageInput.value.trim();
 
             if (!customMessage) {
-                alert("Please enter a Ring notification message.");
+                alert("Please enter a Ring alert message.");
                 ringMessageInput.focus();
                 return;
             }
@@ -948,6 +1105,13 @@
                 pairingMessage.style.color = "#A51E35";
                 pairingMessage.textContent =
                     "Please enter a valid 8-character pairing code.";
+                return;
+            }
+
+            if (!adminKey) {
+                pairingMessage.style.color = "#A51E35";
+                pairingMessage.textContent =
+                    "Enter your administrator key.";
                 return;
             }
 
@@ -1018,7 +1182,7 @@
 
                 document.getElementById("pairingCode").value = "";
 
-                loadDevices();
+                await loadDevices();
 
             } catch (error) {
                 pairingMessage.style.color = "#A51E35";
@@ -1083,6 +1247,14 @@
             ) {
                 document.getElementById("mapDeviceName").textContent =
                     device.device_name;
+
+                document.getElementById("mapLatitude").textContent = "--";
+                document.getElementById("mapLongitude").textContent = "--";
+                document.getElementById("mapAccuracy").textContent = "--";
+                document.getElementById("mapLastUpdate").textContent = "--";
+
+                document.getElementById("locationStatus").textContent =
+                    "Waiting for location";
 
                 document.getElementById("mapMessage").textContent =
                     "This device has not uploaded a location yet.";
@@ -1155,15 +1327,6 @@
                 return;
             }
 
-            if (command === "lock_screen") {
-                const confirmed = window.confirm(
-                    "Send a remote screen-lock request to this device? " +
-                    "The phone must have Device Administrator permission enabled."
-                );
-
-                if (!confirmed) return;
-            }
-
             const buttons = messageElement
                 .parentElement.querySelectorAll("button");
 
@@ -1205,6 +1368,9 @@
                 if (command === "ring") {
                     messageElement.textContent =
                         "Ring command queued. Message: " + customMessage;
+                } else if (command === "lock_screen") {
+                    messageElement.textContent =
+                        "Lock command queued. Waiting for the phone to receive it.";
                 } else {
                     messageElement.textContent =
                         "Command queued successfully. Waiting for the phone to receive it.";
@@ -1216,6 +1382,62 @@
 
             } finally {
                 buttons.forEach(button => button.disabled = false);
+            }
+        }
+
+        /* REMOVE DEVICE */
+
+        async function removeDevice(deviceId, deviceName) {
+            const confirmed = window.confirm(
+                "Remove " + deviceName + " from DIABLO?\n\n" +
+                "This will deactivate its pairing. The device will no longer " +
+                "be able to authenticate or receive remote commands."
+            );
+
+            if (!confirmed) return;
+
+            const adminKey = getAdminKey();
+
+            if (!adminKey) {
+                alert("Enter your administrator key first.");
+                return;
+            }
+
+            try {
+                const response = await fetch("/api/admin/devices/remove", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        admin_key: adminKey,
+                        device_id: deviceId
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(
+                        result.message || "Device removal failed."
+                    );
+                }
+
+                if (deviceMarkers[deviceId] && map) {
+                    map.removeLayer(deviceMarkers[deviceId]);
+                    delete deviceMarkers[deviceId];
+                }
+
+                if (selectedDeviceId === deviceId) {
+                    selectedDeviceId = null;
+                }
+
+                alert(deviceName + " has been removed from active devices.");
+
+                await loadDevices();
+
+            } catch (error) {
+                alert(error.message);
             }
         }
 
@@ -1319,17 +1541,27 @@
             lockButton.className = "gold-button";
 
             lockButton.addEventListener("click", function () {
-                sendRemoteCommand(
+                openLockModal(
                     device.device_id,
-                    "lock_screen",
-                    commandMessage
+                    commandMessage,
+                    device.device_name
                 );
+            });
+
+            const removeButton = document.createElement("button");
+            removeButton.type = "button";
+            removeButton.textContent = "REMOVE DEVICE";
+            removeButton.className = "secondary-button";
+
+            removeButton.addEventListener("click", function () {
+                removeDevice(device.device_id, device.device_name);
             });
 
             controls.appendChild(viewButton);
             controls.appendChild(ringButton);
             controls.appendChild(locationButton);
             controls.appendChild(lockButton);
+            controls.appendChild(removeButton);
 
             item.appendChild(title);
             item.appendChild(status);
@@ -1393,17 +1625,61 @@
                 deviceList.replaceChildren();
 
                 if (devices.length === 0) {
+                    Object.keys(deviceMarkers).forEach(function (id) {
+                        if (map) {
+                            map.removeLayer(deviceMarkers[id]);
+                        }
+                    });
+
+                    deviceMarkers = {};
+                    selectedDeviceId = null;
+
                     document.getElementById("mapMessage").textContent =
-                        "No paired devices found.";
+                        "No active paired devices found.";
 
                     document.getElementById("deviceStatus").textContent =
-                        "No paired devices";
+                        "No active paired devices";
+
+                    document.getElementById("locationStatus").textContent =
+                        "Waiting for location";
+
+                    document.getElementById("batteryStatus").textContent =
+                        "Not available";
+
+                    document.getElementById("internetStatus").textContent =
+                        "Not available";
+
+                    document.getElementById("trackingStatus").textContent =
+                        "Not available";
+
+                    document.getElementById("mapDeviceName").textContent =
+                        "No device selected";
+
+                    document.getElementById("mapLatitude").textContent = "--";
+                    document.getElementById("mapLongitude").textContent = "--";
+                    document.getElementById("mapAccuracy").textContent = "--";
+                    document.getElementById("mapLastUpdate").textContent = "--";
+                    document.getElementById("mapStatusUpdate").textContent = "--";
 
                     return;
                 }
 
                 document.getElementById("deviceStatus").textContent =
-                    devices.length + " paired device(s)";
+                    devices.length + " active device(s)";
+
+                const activeIds = new Set(
+                    devices.map(device => device.device_id)
+                );
+
+                Object.keys(deviceMarkers).forEach(function (id) {
+                    if (!activeIds.has(id)) {
+                        if (map) {
+                            map.removeLayer(deviceMarkers[id]);
+                        }
+
+                        delete deviceMarkers[id];
+                    }
+                });
 
                 devices.forEach(function (device) {
                     deviceList.appendChild(createDeviceItem(device));
@@ -1447,10 +1723,16 @@
                     if (firstDeviceWithLocation) {
                         selectDevice(firstDeviceWithLocation);
                     } else {
+                        selectedDeviceId = null;
                         updateDeviceCards(devices[0]);
 
                         document.getElementById("mapDeviceName").textContent =
                             devices[0].device_name;
+
+                        document.getElementById("mapLatitude").textContent = "--";
+                        document.getElementById("mapLongitude").textContent = "--";
+                        document.getElementById("mapAccuracy").textContent = "--";
+                        document.getElementById("mapLastUpdate").textContent = "--";
 
                         document.getElementById("mapMessage").textContent =
                             "Devices found, but none has uploaded a location yet.";
