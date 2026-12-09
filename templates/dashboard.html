@@ -65,7 +65,8 @@
 
         .card,
         .pairing-panel,
-        .location-panel {
+        .location-panel,
+        .mic-panel {
             background: #211A29;
             border: 1px solid #392b40;
             border-radius: 12px;
@@ -74,7 +75,8 @@
 
         .card h3,
         .pairing-panel h3,
-        .location-panel h3 {
+        .location-panel h3,
+        .mic-panel h3 {
             color: #C9A66B;
             margin-bottom: 15px;
         }
@@ -86,12 +88,14 @@
         }
 
         .pairing-panel,
-        .location-panel {
+        .location-panel,
+        .mic-panel {
             margin-top: 30px;
         }
 
         .pairing-panel p,
-        .location-panel p {
+        .location-panel p,
+        .mic-panel p {
             color: #aaa;
             font-size: 14px;
             margin-bottom: 18px;
@@ -157,6 +161,14 @@
 
         .gold-button:hover {
             background: #a78248;
+        }
+
+        .green-button {
+            background: #376d50;
+        }
+
+        .green-button:hover {
+            background: #478b65;
         }
 
         .message {
@@ -305,6 +317,67 @@
             color: #C9A66B;
             font-size: 13px;
             line-height: 1.5;
+        }
+
+        /* LIVE MICROPHONE */
+
+        .mic-panel {
+            border-color: #59445f;
+        }
+
+        .mic-status-box {
+            background: #100D13;
+            border: 1px solid #392b40;
+            border-radius: 9px;
+            padding: 18px;
+            margin: 15px 0;
+        }
+
+        .mic-status-title {
+            color: #C9A66B;
+            font-size: 12px;
+            letter-spacing: 2px;
+            margin-bottom: 10px;
+        }
+
+        #micStatus {
+            color: #E6A1A1;
+            font-size: 16px;
+            font-weight: bold;
+        }
+
+        #micDeviceName {
+            color: #aaa;
+            font-size: 13px;
+            margin-top: 8px;
+        }
+
+        #remoteAudio {
+            width: 100%;
+            margin-top: 15px;
+            display: none;
+        }
+
+        .mic-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 15px;
+        }
+
+        .mic-actions button {
+            margin: 0;
+        }
+
+        .mic-note {
+            color: #aaa;
+            font-size: 12px;
+            line-height: 1.6;
+            margin-top: 15px;
+        }
+
+        .mic-warning {
+            color: #E6A1A1;
         }
 
         footer {
@@ -605,6 +678,10 @@
             .lock-modal {
                 padding: 20px;
             }
+
+            .mic-actions {
+                grid-template-columns: 1fr;
+            }
         }
     </style>
 </head>
@@ -686,6 +763,57 @@
                 <h3>Tracking Status</h3>
                 <p class="status" id="trackingStatus">Not available</p>
             </div>
+
+        </section>
+
+        <!-- LIVE MICROPHONE MONITOR -->
+
+        <section class="mic-panel">
+
+            <h3>LIVE MICROPHONE MONITOR</h3>
+
+            <p>
+                Connect to the live microphone stream from your authorized
+                DIABLO phone after you manually start the microphone on that phone.
+            </p>
+
+            <div class="mic-status-box">
+
+                <div class="mic-status-title">
+                    MICROPHONE CONNECTION STATUS
+                </div>
+
+                <div id="micStatus">
+                    ● MIC OFFLINE
+                </div>
+
+                <div id="micDeviceName">
+                    No device connected
+                </div>
+
+            </div>
+
+            <audio id="remoteAudio" autoplay controls></audio>
+
+            <div class="mic-actions">
+
+                <button type="button" id="stopMicButton" class="secondary-button" disabled>
+                    STOP MIC
+                </button>
+
+                <button type="button" id="disconnectMicButton" class="gold-button" disabled>
+                    DISCONNECT
+                </button>
+
+            </div>
+
+            <p class="mic-note">
+                <span class="mic-warning">IMPORTANT:</span>
+                The microphone must be manually started on the Android phone.
+                Android's microphone privacy indicator and foreground notification
+                remain visible while the microphone is active.
+                This dashboard streams audio live and does not save audio recordings.
+            </p>
 
         </section>
 
@@ -891,6 +1019,13 @@
         const confirmLockButton =
             document.getElementById("confirmLockButton");
 
+        const micStatus = document.getElementById("micStatus");
+        const micDeviceName = document.getElementById("micDeviceName");
+        const remoteAudio = document.getElementById("remoteAudio");
+        const stopMicButton = document.getElementById("stopMicButton");
+        const disconnectMicButton =
+            document.getElementById("disconnectMicButton");
+
         let map = null;
         let deviceMarkers = {};
         let selectedDeviceId = null;
@@ -902,6 +1037,14 @@
 
         let pendingLockDeviceId = null;
         let pendingLockMessageElement = null;
+
+        /* WEBRTC STATE */
+
+        let activeMic = null;
+        let micPollingTimer = null;
+        let micDiscoveryTimer = null;
+        let micPollInProgress = false;
+        let micDiscoveryInProgress = false;
 
         function hideQrCode() {
             qrPanel.style.display = "none";
@@ -940,6 +1083,483 @@
         function getAdminKey() {
             return adminKeyInput.value.trim();
         }
+
+        async function apiPost(url, payload) {
+            const response = await fetch(url, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify(payload)
+            });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                throw new Error(
+                    result.error ||
+                    result.message ||
+                    "Server request failed."
+                );
+            }
+
+            return result;
+        }
+
+        /* =================================================
+           LIVE MICROPHONE FUNCTIONS
+        ================================================= */
+
+        function setMicStatus(message, color = "#E6A1A1") {
+            micStatus.textContent = message;
+            micStatus.style.color = color;
+        }
+
+        function setMicButtons(connected) {
+            stopMicButton.disabled = !connected;
+            disconnectMicButton.disabled = !connected;
+        }
+
+        function stopMicPolling() {
+            if (micPollingTimer) {
+                clearInterval(micPollingTimer);
+                micPollingTimer = null;
+            }
+
+            if (micDiscoveryTimer) {
+                clearInterval(micDiscoveryTimer);
+                micDiscoveryTimer = null;
+            }
+        }
+
+        async function sendAdminMicSignal(
+            deviceId,
+            sessionId,
+            signalType,
+            payload = {}
+        ) {
+            return apiPost("/api/admin/webrtc/signal", {
+                admin_key: getAdminKey(),
+                device_id: deviceId,
+                session_id: sessionId,
+                signal_type: signalType,
+                payload: payload
+            });
+        }
+
+        async function discoverMicOffer(state) {
+            if (
+                !activeMic ||
+                activeMic !== state ||
+                state.sessionId ||
+                micDiscoveryInProgress
+            ) {
+                return;
+            }
+
+            micDiscoveryInProgress = true;
+
+            try {
+                const result = await apiPost(
+                    "/api/admin/webrtc/messages",
+                    {
+                        admin_key: getAdminKey(),
+                        device_id: state.deviceId
+                    }
+                );
+
+                if (!activeMic || activeMic !== state) return;
+
+                if (!result.session_id || !result.signals) {
+                    return;
+                }
+
+                const offerSignal = result.signals.find(function (signal) {
+                    return signal.signal_type === "offer";
+                });
+
+                if (!offerSignal) {
+                    return;
+                }
+
+                state.sessionId = result.session_id;
+
+                stopMicDiscovery();
+
+                await establishMicConnection(
+                    state,
+                    offerSignal.payload
+                );
+
+            } catch (error) {
+                if (activeMic === state) {
+                    setMicStatus(
+                        "● WAITING FOR PHONE MICROPHONE",
+                        "#C9A66B"
+                    );
+                }
+            } finally {
+                micDiscoveryInProgress = false;
+            }
+        }
+
+        function stopMicDiscovery() {
+            if (micDiscoveryTimer) {
+                clearInterval(micDiscoveryTimer);
+                micDiscoveryTimer = null;
+            }
+        }
+
+        async function establishMicConnection(state, offerPayload) {
+            if (!activeMic || activeMic !== state) return;
+
+            try {
+                if (
+                    !offerPayload ||
+                    offerPayload.type !== "offer" ||
+                    !offerPayload.sdp
+                ) {
+                    throw new Error("The phone sent an invalid WebRTC offer.");
+                }
+
+                setMicStatus("● CREATING CONNECTION...", "#C9A66B");
+
+                const peer = new RTCPeerConnection({
+                    iceServers: [
+                        {
+                            urls: "stun:stun.l.google.com:19302"
+                        }
+                    ]
+                });
+
+                state.peer = peer;
+
+                peer.ontrack = async function (event) {
+                    if (!activeMic || activeMic !== state) return;
+
+                    if (event.streams && event.streams[0]) {
+                        remoteAudio.srcObject = event.streams[0];
+                    }
+
+                    try {
+                        await remoteAudio.play();
+                        setMicStatus("● MIC ONLINE — LIVE AUDIO", "#6EB58B");
+                    } catch (error) {
+                        setMicStatus(
+                            "● CONNECTED — PRESS PLAY TO HEAR AUDIO",
+                            "#C9A66B"
+                        );
+                    }
+                };
+
+                peer.onicecandidate = async function (event) {
+                    if (
+                        !event.candidate ||
+                        !activeMic ||
+                        activeMic !== state
+                    ) {
+                        return;
+                    }
+
+                    try {
+                        await sendAdminMicSignal(
+                            state.deviceId,
+                            state.sessionId,
+                            "ice",
+                            event.candidate.toJSON()
+                        );
+                    } catch (error) {
+                        console.error("Could not send ICE candidate:", error);
+                    }
+                };
+
+                peer.onconnectionstatechange = function () {
+                    if (!activeMic || activeMic !== state) return;
+
+                    const connectionState = peer.connectionState;
+
+                    if (connectionState === "connected") {
+                        setMicStatus("● MIC ONLINE — LIVE AUDIO", "#6EB58B");
+                    } else if (connectionState === "connecting") {
+                        setMicStatus("● CONNECTING...", "#C9A66B");
+                    } else if (
+                        connectionState === "failed" ||
+                        connectionState === "disconnected" ||
+                        connectionState === "closed"
+                    ) {
+                        if (connectionState !== "closed") {
+                            setMicStatus(
+                                "● CONNECTION LOST",
+                                "#E6A1A1"
+                            );
+                        }
+                    }
+                };
+
+                peer.oniceconnectionstatechange = function () {
+                    console.log(
+                        "WebRTC ICE state:",
+                        peer.iceConnectionState
+                    );
+                };
+
+                await peer.setRemoteDescription(
+                    new RTCSessionDescription(offerPayload)
+                );
+
+                state.remoteDescriptionSet = true;
+
+                for (const candidate of state.pendingIce) {
+                    await peer.addIceCandidate(
+                        new RTCIceCandidate(candidate)
+                    );
+                }
+
+                state.pendingIce = [];
+
+                const answer = await peer.createAnswer();
+
+                await peer.setLocalDescription(answer);
+
+                await sendAdminMicSignal(
+                    state.deviceId,
+                    state.sessionId,
+                    "answer",
+                    {
+                        type: peer.localDescription.type,
+                        sdp: peer.localDescription.sdp
+                    }
+                );
+
+                setMicStatus("● WAITING FOR AUDIO CONNECTION...", "#C9A66B");
+
+                startMicPolling(state);
+
+            } catch (error) {
+                console.error("WebRTC setup error:", error);
+
+                setMicStatus(
+                    "● CONNECTION ERROR: " + error.message,
+                    "#E6A1A1"
+                );
+            }
+        }
+
+        function startMicPolling(state) {
+            stopMicPolling();
+
+            micPollingTimer = setInterval(function () {
+                pollMicMessages(state);
+            }, 1500);
+
+            pollMicMessages(state);
+        }
+
+        async function pollMicMessages(state) {
+            if (
+                !activeMic ||
+                activeMic !== state ||
+                !state.sessionId ||
+                micPollInProgress
+            ) {
+                return;
+            }
+
+            micPollInProgress = true;
+
+            try {
+                const result = await apiPost(
+                    "/api/admin/webrtc/messages",
+                    {
+                        admin_key: getAdminKey(),
+                        device_id: state.deviceId,
+                        session_id: state.sessionId
+                    }
+                );
+
+                if (!activeMic || activeMic !== state) return;
+
+                const signals = result.signals || [];
+
+                for (const signal of signals) {
+                    if (signal.signal_type === "ice") {
+                        await handleMicIceCandidate(
+                            state,
+                            signal.payload
+                        );
+                    }
+
+                    if (signal.signal_type === "stop") {
+                        finishMicConnection(
+                            "● PHONE STOPPED MICROPHONE",
+                            "#E6A1A1"
+                        );
+                        return;
+                    }
+                }
+
+            } catch (error) {
+                console.error("Microphone polling error:", error);
+            } finally {
+                micPollInProgress = false;
+            }
+        }
+
+        async function handleMicIceCandidate(state, payload) {
+            if (!payload || !payload.candidate) return;
+
+            if (!state.remoteDescriptionSet || !state.peer) {
+                state.pendingIce.push(payload);
+                return;
+            }
+
+            try {
+                await state.peer.addIceCandidate(
+                    new RTCIceCandidate(payload)
+                );
+            } catch (error) {
+                console.error("ICE candidate error:", error);
+            }
+        }
+
+        async function startLiveMic(deviceId, deviceName) {
+            if (!getAdminKey()) {
+                alert("Enter your administrator key first.");
+                return;
+            }
+
+            if (activeMic) {
+                alert(
+                    "A microphone connection is already active. " +
+                    "Disconnect it before connecting another device."
+                );
+                return;
+            }
+
+            const state = {
+                deviceId: deviceId,
+                deviceName: deviceName,
+                sessionId: null,
+                peer: null,
+                pendingIce: [],
+                remoteDescriptionSet: false
+            };
+
+            activeMic = state;
+
+            micDeviceName.textContent = "Device: " + deviceName;
+
+            remoteAudio.srcObject = null;
+            remoteAudio.style.display = "block";
+
+            setMicButtons(true);
+            setMicStatus("● SEARCHING FOR PHONE MIC...", "#C9A66B");
+
+            await discoverMicOffer(state);
+
+            if (!activeMic || activeMic !== state || state.sessionId) {
+                return;
+            }
+
+            micDiscoveryTimer = setInterval(function () {
+                discoverMicOffer(state);
+            }, 2000);
+        }
+
+        function finishMicConnection(
+            message = "● MIC DISCONNECTED",
+            color = "#E6A1A1"
+        ) {
+            stopMicPolling();
+
+            const state = activeMic;
+            activeMic = null;
+
+            if (state && state.peer) {
+                state.peer.ontrack = null;
+                state.peer.onicecandidate = null;
+                state.peer.onconnectionstatechange = null;
+
+                state.peer.close();
+            }
+
+            remoteAudio.pause();
+            remoteAudio.srcObject = null;
+            remoteAudio.style.display = "none";
+
+            micDeviceName.textContent = "No device connected";
+
+            setMicStatus(message, color);
+            setMicButtons(false);
+        }
+
+        async function stopRemoteMic() {
+            if (!activeMic) return;
+
+            const state = activeMic;
+
+            stopMicButton.disabled = true;
+            setMicStatus("● SENDING STOP COMMAND...", "#C9A66B");
+
+            try {
+                if (state.sessionId) {
+                    await sendAdminMicSignal(
+                        state.deviceId,
+                        state.sessionId,
+                        "stop",
+                        {
+                            reason: "Administrator requested microphone stop"
+                        }
+                    );
+                }
+
+                finishMicConnection(
+                    "● STOP COMMAND SENT",
+                    "#6EB58B"
+                );
+
+            } catch (error) {
+                setMicStatus(
+                    "● STOP COMMAND FAILED: " + error.message,
+                    "#E6A1A1"
+                );
+
+                stopMicButton.disabled = false;
+            }
+        }
+
+        async function disconnectMic() {
+            if (!activeMic) return;
+
+            const state = activeMic;
+
+            if (state.sessionId) {
+                try {
+                    await sendAdminMicSignal(
+                        state.deviceId,
+                        state.sessionId,
+                        "stop",
+                        {
+                            reason: "Administrator disconnected"
+                        }
+                    );
+                } catch (error) {
+                    console.error("Could not send disconnect signal:", error);
+                }
+            }
+
+            finishMicConnection(
+                "● CONNECTION DISCONNECTED",
+                "#E6A1A1"
+            );
+        }
+
+        stopMicButton.addEventListener("click", stopRemoteMic);
+
+        disconnectMicButton.addEventListener(
+            "click",
+            disconnectMic
+        );
 
         /* LOCK SCREEN MODAL FUNCTIONS */
 
@@ -1122,22 +1742,10 @@
             pairingMessage.textContent = "Connecting to DIABLO server...";
 
             try {
-                const response = await fetch("/api/pairing/confirm", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
-                        pairing_code: code,
-                        admin_key: adminKey
-                    })
+                const result = await apiPost("/api/pairing/confirm", {
+                    pairing_code: code,
+                    admin_key: adminKey
                 });
-
-                const result = await response.json();
-
-                if (!response.ok) {
-                    throw new Error(result.message || "Pairing failed.");
-                }
 
                 if (!result.device_id || !result.device_token) {
                     throw new Error(
@@ -1347,21 +1955,10 @@
                     payload.message = customMessage;
                 }
 
-                const response = await fetch("/api/admin/commands", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify(payload)
-                });
-
-                const result = await response.json();
-
-                if (!response.ok) {
-                    throw new Error(
-                        result.message || "Could not send remote command."
-                    );
-                }
+                const result = await apiPost(
+                    "/api/admin/commands",
+                    payload
+                );
 
                 messageElement.style.color = "#6EB58B";
 
@@ -1404,22 +2001,18 @@
             }
 
             try {
-                const response = await fetch("/api/admin/devices/remove", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
+                const result = await apiPost(
+                    "/api/admin/devices/remove",
+                    {
                         admin_key: adminKey,
                         device_id: deviceId
-                    })
-                });
+                    }
+                );
 
-                const result = await response.json();
-
-                if (!response.ok) {
-                    throw new Error(
-                        result.message || "Device removal failed."
+                if (activeMic && activeMic.deviceId === deviceId) {
+                    finishMicConnection(
+                        "● DEVICE REMOVED",
+                        "#E6A1A1"
                     );
                 }
 
@@ -1548,6 +2141,18 @@
                 );
             });
 
+            const micButton = document.createElement("button");
+            micButton.type = "button";
+            micButton.textContent = "CONNECT LIVE MIC";
+            micButton.className = "green-button";
+
+            micButton.addEventListener("click", function () {
+                startLiveMic(
+                    device.device_id,
+                    device.device_name
+                );
+            });
+
             const removeButton = document.createElement("button");
             removeButton.type = "button";
             removeButton.textContent = "REMOVE DEVICE";
@@ -1561,6 +2166,7 @@
             controls.appendChild(ringButton);
             controls.appendChild(locationButton);
             controls.appendChild(lockButton);
+            controls.appendChild(micButton);
             controls.appendChild(removeButton);
 
             item.appendChild(title);
@@ -1601,23 +2207,12 @@
                 "Retrieving device information...";
 
             try {
-                const response = await fetch("/api/admin/devices", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
+                const result = await apiPost(
+                    "/api/admin/devices",
+                    {
                         admin_key: adminKey
-                    })
-                });
-
-                const result = await response.json();
-
-                if (!response.ok) {
-                    throw new Error(
-                        result.message || "Could not retrieve devices."
-                    );
-                }
+                    }
+                );
 
                 const devices = result.devices || [];
                 const deviceList = document.getElementById("deviceList");

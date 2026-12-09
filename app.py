@@ -21,6 +21,7 @@ ALLOWED_COMMANDS = {
 }
 
 MAX_RING_MESSAGE_LENGTH = 300
+EMPTY_SESSION_ID = str(uuid.UUID(int=0))
 
 
 # =====================================================
@@ -89,9 +90,6 @@ def ensure_remote_schema(cursor):
         ON diablo_remote_commands(device_id, status, created_at)
     """)
 
-    # WebRTC signaling table. This stores signaling data only,
-    # never microphone audio.
-
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS webrtc_signals (
             signal_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -105,11 +103,6 @@ def ensure_remote_schema(cursor):
             created_at TIMESTAMPTZ DEFAULT NOW(),
             consumed BOOLEAN DEFAULT FALSE
         )
-    """)
-
-    cursor.execute("""
-        ALTER TABLE webrtc_signals
-        ADD COLUMN IF NOT EXISTS session_id UUID
     """)
 
     cursor.execute("""
@@ -272,7 +265,6 @@ def get_webrtc_signals(cursor, device_id, session_id, recipient):
     """, (device_id, session_id, recipient))
 
     rows = cursor.fetchall()
-
     signals = []
 
     for row in rows:
@@ -296,6 +288,38 @@ def get_webrtc_signals(cursor, device_id, session_id, recipient):
         """, (row[0],))
 
     return signals
+
+
+def discover_admin_webrtc_session(cursor, device_id):
+    cursor.execute("""
+        SELECT session_id
+        FROM webrtc_signals
+        WHERE device_id = %s
+          AND sender = 'device'
+          AND recipient = 'admin'
+          AND signal_type = 'offer'
+          AND consumed = FALSE
+          AND created_at > NOW() - INTERVAL '1 hour'
+        ORDER BY created_at DESC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+    """, (device_id,))
+
+    row = cursor.fetchone()
+
+    if not row:
+        return None, []
+
+    session_id = str(row[0])
+
+    signals = get_webrtc_signals(
+        cursor,
+        device_id,
+        session_id,
+        "admin"
+    )
+
+    return session_id, signals
 
 
 # =====================================================
@@ -1402,7 +1426,7 @@ def admin_webrtc_signal():
 
 
 # =====================================================
-# WEBRTC: ADMIN RECEIVES OFFER / ICE / STOP
+# WEBRTC: ADMIN DISCOVERS / RECEIVES DEVICE OFFER / ICE
 # =====================================================
 
 @app.route("/api/admin/webrtc/messages", methods=["POST"])
@@ -1418,11 +1442,16 @@ def admin_webrtc_messages():
     device_id = validate_uuid(data.get("device_id"))
     session_id = validate_uuid(data.get("session_id"))
 
-    if not device_id or not session_id:
+    if not device_id:
         return jsonify({
             "success": False,
-            "error": "Valid device ID and session ID are required"
+            "error": "Valid device ID is required"
         }), 400
+
+    # The all-zero UUID is treated as a request to discover
+    # the latest pending phone-created WebRTC session.
+    if session_id == EMPTY_SESSION_ID:
+        session_id = None
 
     try:
         with get_db() as connection:
@@ -1440,12 +1469,18 @@ def admin_webrtc_messages():
                         "error": "Device not found or inactive"
                     }), 404
 
-                signals = get_webrtc_signals(
-                    cursor,
-                    device_id,
-                    session_id,
-                    "admin"
-                )
+                if session_id:
+                    signals = get_webrtc_signals(
+                        cursor,
+                        device_id,
+                        session_id,
+                        "admin"
+                    )
+                else:
+                    session_id, signals = discover_admin_webrtc_session(
+                        cursor,
+                        device_id
+                    )
 
         return jsonify({
             "success": True,
